@@ -47,8 +47,8 @@ public static class Document
         (Quad Quad, int Sides, double Score) best = results.OrderByDescending(r => r.Score).FirstOrDefault();
         if (best.Quad is null)
         {
-            // Kaum Kontrast: dem Netz nur glauben, wenn alle Schwellen dasselbe A4-förmige Viereck ergeben.
-            if (network.Count < 3 || network.Any(q => q.MaxDistance(network[1]) > 0.04 * side) || network[1].Area < 0.1 * w * h
+            // Kaum Kontrast: dem Netz nur glauben, wenn alle Schwellen etwa dasselbe A4-förmige Viereck ergeben.
+            if (network.Count < 3 || network.Any(q => q.MaxDistance(network[1]) > 0.07 * side) || network[1].Area < 0.1 * w * h
                 || !network[1].IsConvex || !NearA4(TrueAspect(network[1], w, h))) throw new ScanException("Kein Blatt erkannt");
             best = (network[0], 0, 0); // niedrigste Schwelle = größter Umriss, schneidet nichts ab
         }
