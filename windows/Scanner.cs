@@ -1,0 +1,224 @@
+using System.IO;
+using System.Threading.Channels;
+using OpenCvSharp;
+
+namespace WebcamScanner;
+
+/// Was die Vorschau gerade zeigt. Ecken in Anteilen des Bildes (0...1).
+public record LiveSheet(byte[] Pixels, int Width, int Height, Quad? Quad, bool Certain, bool Steady, string Hint);
+
+/// Ablauf: Live-Erkennung, Aufnahme, Dokument. Alles außer OnFrame läuft auf dem Oberflächen-Thread.
+/// Ein Dokument = eine PDF-Datei. Sie wird nach jeder Seite neu geschrieben, ein Absturz kostet also nichts.
+public sealed class Scanner(string folder)
+{
+    public event Action Changed = () => { };
+    public event Action<LiveSheet> Live = _ => { };
+    public string Folder => folder;
+    public string Status { get; private set; } = "Bereit";
+    public IReadOnlyList<Page> Pages { get; private set; } = [];
+    public string? File { get; private set; }
+
+    readonly SynchronizationContext ui = SynchronizationContext.Current!;
+    Task commands = Task.CompletedTask;   // auslösen, nacheinander
+    Task processing = Task.CompletedTask; // Text lesen und speichern, nacheinander; blockiert das Auslösen nicht
+    List<Quad> history = [];
+    int misses, busy;
+    volatile bool steady;
+    volatile Channel<byte[]>? wanted;
+
+    /// Dokumente-Ordner, aber nie in OneDrive: Mandantenunterlagen sollen nicht unbemerkt in die Cloud.
+    public static string DefaultFolder
+    {
+        get
+        {
+            string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            bool cloud = documents.Contains("OneDrive", StringComparison.OrdinalIgnoreCase);
+            return Path.Combine(cloud ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : documents, "Scans");
+        }
+    }
+
+    public void OnFrame(byte[] bytes)
+    {
+        wanted?.Writer.TryWrite(bytes);
+        if (Interlocked.Exchange(ref busy, 1) == 1) return; // Erkennung läuft noch, Bild auslassen
+        Task.Run(() =>
+        {
+            try { if (Track(bytes) is { } live) ui.Post(_ => Live(live), null); }
+            finally { busy = 0; }
+        });
+    }
+
+    LiveSheet? Track(byte[] bytes)
+    {
+        using var full = Cv2.ImDecode(bytes, ImreadModes.Color);
+        if (full.Empty()) return null;
+        using var image = new Mat();
+        double scale = Math.Min(1, 1600.0 / Math.Max(full.Width, full.Height));
+        Cv2.Resize(full, image, new Size(), scale, scale, InterpolationFlags.Area);
+        Quad? shown = null;
+        bool certain = false;
+        string hint;
+        try
+        {
+            var found = Document.Locate(image);
+            var quad = found.Quad.Scaled(1.0 / image.Width, 1.0 / image.Height);
+            // Sprung = Blatt bewegt oder gewechselt, dann neu anfangen statt zu mitteln.
+            if (history.Count > 0 && history[^1].MaxDistance(quad) > 0.008) history = [];
+            history = [.. history.TakeLast(4), quad];
+            misses = 0;
+            shown = new Quad(Enumerable.Range(0, 4).Select(i =>
+                history.Aggregate(new Point2d(), (sum, q) => sum + q.Corners[i]) * (1.0 / history.Count)).ToArray());
+            certain = found.Certain;
+            steady = history.Count >= 3;
+            hint = !steady ? "Ruhig halten" : certain ? "Bereit: „Aufnehmen“ sagen" : "Kante unsicher, dunklere Unterlage verwenden";
+        }
+        catch (ScanException e)
+        {
+            steady = false;
+            hint = e.Message;
+            // Einzelner Aussetzer lässt den Rahmen nicht flackern.
+            if (++misses < 3 && history.Count > 0) (shown, hint) = (history[^1], "Ruhig halten");
+            else history = [];
+        }
+        var pixels = new byte[image.Width * image.Height * 3];
+        System.Runtime.InteropServices.Marshal.Copy(image.Data, pixels, 0, pixels.Length);
+        return new LiveSheet(pixels, image.Width, image.Height, shown, certain, steady, hint);
+    }
+
+    public void Run(Command command)
+    {
+        commands = After(commands, async () =>
+        {
+            switch (command)
+            {
+                case Command.Capture: await Capture(); break;
+                case Command.NewDocument: Process(() => { Finish(); return Task.CompletedTask; }); break;
+                case Command.DeleteLast: Process(() => Delete(Pages.LastOrDefault())); break;
+            }
+        });
+    }
+
+    public void Remove(Page page) => Process(() => Delete(page));
+
+    /// Vor dem Beenden laufende Aufnahmen zu Ende speichern.
+    public async Task Idle()
+    {
+        await commands;
+        await processing;
+    }
+
+    void Process(Func<Task> work) => processing = After(processing, work);
+
+    async Task After(Task previous, Func<Task> work)
+    {
+        await previous;
+        try { await work(); }
+        catch (Exception e)
+        {
+            Say(e is IOException && File is not null ? $"Nicht gespeichert, ist das PDF noch geöffnet? {e.Message}" : e.Message);
+            Beep((300, 350));
+        }
+    }
+
+    void Say(string status)
+    {
+        Status = status;
+        Changed();
+    }
+
+    static void Beep(params (int Frequency, int Milliseconds)[] tones) => Task.Run(() =>
+    {
+        try { foreach (var (f, ms) in tones) Console.Beep(f, ms); } catch { /* kein Tonausgang */ }
+    });
+
+    async Task Capture()
+    {
+        Say("Nehme auf …");
+        // Kurz warten, bis das Blatt ruhig liegt, sonst verwackelt das Foto.
+        for (int i = 0; i < 40 && !steady; i++) await Task.Delay(50);
+        var photos = await NextFrames(3);
+        var (photo, quad, certain) = await Task.Run(() =>
+        {
+            var sharpest = photos.Select(b => Cv2.ImDecode(b, ImreadModes.Color)).OrderByDescending(Sharpness).ToList();
+            foreach (var other in sharpest.Skip(1)) other.Dispose();
+            var found = Document.Locate(sharpest[0]);
+            return (sharpest[0], found.Quad, found.Certain);
+        });
+        Beep((1200, 70)); // Blatt sicher im Kasten, ab hier darf umgeblättert werden
+        Say("Lese Text …");
+        Process(async () =>
+        {
+            using (photo)
+            {
+                var page = await Task.Run(() => Page.Make(photo, quad, certain));
+                await Store([.. Pages, page]);
+                Say($"Seite {Pages.Count} gespeichert" + (page.Warning is { } w ? $", aber: {w}" : ""));
+                if (page.Warning is not null) Beep((600, 120), (450, 180));
+            }
+        });
+    }
+
+    async Task<List<byte[]>> NextFrames(int count)
+    {
+        var channel = Channel.CreateUnbounded<byte[]>();
+        wanted = channel;
+        try
+        {
+            using var timeout = new CancellationTokenSource(3000);
+            var frames = new List<byte[]>();
+            while (frames.Count < count) frames.Add(await channel.Reader.ReadAsync(timeout.Token));
+            return frames;
+        }
+        catch (OperationCanceledException) { throw new ScanException("Keine Kamera aktiv"); }
+        finally { wanted = null; }
+    }
+
+    static double Sharpness(Mat photo)
+    {
+        using var gray = new Mat();
+        Cv2.CvtColor(photo, gray, ColorConversionCodes.BGR2GRAY);
+        using var edges = new Mat();
+        Cv2.Laplacian(gray, edges, MatType.CV_32F);
+        Cv2.MeanStdDev(edges, out _, out var deviation);
+        return deviation.Val0;
+    }
+
+    /// Schreibt erst die Datei und übernimmt die Seiten danach, damit Anzeige und Datei nie auseinanderlaufen.
+    async Task Store(List<Page> pages)
+    {
+        if (pages.Count == 0)
+        {
+            if (File is not null) System.IO.File.Delete(File); // nur die eigene, jetzt leere Datei
+            (File, Pages) = (null, []);
+            return;
+        }
+        Directory.CreateDirectory(folder);
+        string path = File ?? Path.Combine(folder, $"Scan {DateTime.Now:yyyy-MM-dd HH.mm.ss}.pdf");
+        bool isNew = File is null;
+        await Task.Run(() =>
+        {
+            // Erst daneben schreiben, dann tauschen: nie eine halbe PDF.
+            System.IO.File.WriteAllBytes(path + ".tmp", Page.Pdf(pages));
+            System.IO.File.Move(path + ".tmp", path, overwrite: !isNew);
+        });
+        (File, Pages) = (path, pages);
+    }
+
+    void Finish()
+    {
+        if (File is null) throw new ScanException("Noch keine Seite aufgenommen");
+        string done = $"Fertig: {Path.GetFileName(File)}, {Pages.Count} Seite(n)";
+        (File, Pages) = (null, []);
+        Say(done);
+        Beep((900, 90), (1400, 140));
+    }
+
+    async Task Delete(Page? page)
+    {
+        int index = Pages.ToList().IndexOf(page!);
+        if (page is null || index < 0) throw new ScanException("Keine Seite zum Löschen");
+        await Store(Pages.Where(p => p != page).ToList());
+        Say($"Seite {index + 1} gelöscht");
+        Beep((700, 80));
+    }
+}

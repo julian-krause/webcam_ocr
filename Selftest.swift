@@ -166,6 +166,9 @@ func selftest(output: String?) throws {
         for (i, s) in scenes.enumerated() {
             try NSBitmapImageRep(cgImage: render(s.photo)).representation(using: .jpeg, properties: [:])!.write(to: URL(fileURLWithPath: output + ".\(i).jpg"))
         }
+        // Ecken mit Ursprung oben links, damit die Windows-Version dieselben Fotos prüfen kann
+        try scenes.map { s in s.name + ";" + s.truth.corners.map { "\($0.x);\(s.photo.extent.height - $0.y)" }.joined(separator: ";") }
+            .joined(separator: "\n").write(toFile: output + ".truth.txt", atomically: true, encoding: .utf8)
     }
     print(failures.isEmpty ? "Selbsttest OK" : "FEHLER:\n" + failures.joined(separator: "\n"))
     exit(failures.isEmpty ? 0 : 1)

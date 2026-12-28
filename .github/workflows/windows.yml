@@ -1,0 +1,49 @@
+name: Windows
+on:
+  push:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/cache@v4
+        id: models
+        with: { path: windows/models, key: models-1 }
+      - name: Modelle laden (Prüfsummen fest)
+        if: steps.models.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p windows/models && cd windows/models
+          curl -fsSL -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-de-0.15.zip
+          curl -fsSL -o deu.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/deu.traineddata
+          curl -fsSL -o u2netp.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx
+          sha256sum -c <<'SUMS'
+          b7e53c90b1f0a38456f4cd62b366ecd58803cd97cd42b06438e2c131713d5e43  vosk.zip
+          19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d  deu.traineddata
+          309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8  u2netp.onnx
+          SUMS
+          unzip -q vosk.zip && mv vosk-model-small-de-0.15 vosk && rm vosk.zip
+      # Umlaute und Leerzeichen im Pfad wie auf echten PCs
+      - run: dotnet publish windows/Scanner.csproj -c Release -o "out/Prüfung Müller/Webcam-Scanner"
+      - name: C++-Laufzeit beilegen (fehlt auf frischen PCs)
+        run: |
+          $crt = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" | Select-Object -Last 1
+          Copy-Item "$crt\*.dll" "out\Prüfung Müller\Webcam-Scanner"
+      - name: Selbsttest
+        run: |
+          $p = Start-Process "out\Prüfung Müller\Webcam-Scanner\Webcam-Scanner.exe" -ArgumentList '--selftest', "$pwd\windows\testdata", "$pwd\ergebnis" -PassThru
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); Write-Output "Zeitüberschreitung" }
+          if (Test-Path ergebnis\ergebnis.txt) { Get-Content ergebnis\ergebnis.txt -Encoding utf8 }
+          if ($p.ExitCode -ne 0) { Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2} -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List Message; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ergebnis, path: ergebnis }
+      - uses: actions/upload-artifact@v4
+        with: { name: Webcam-Scanner-Windows, path: "out/Prüfung Müller" }
