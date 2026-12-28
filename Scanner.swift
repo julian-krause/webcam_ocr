@@ -1,9 +1,13 @@
 import AVFoundation
 import CoreImage.CIFilterBuiltins
 import PDFKit
+import OSLog
 import Speech
 import SwiftUI
 import Vision
+
+/// Ansehen: log show --last 5m --predicate 'subsystem == "local.webcam-scanner"'. Nie Gesprochenes oder Dokumenttext loggen.
+let logger = Logger(subsystem: "local.webcam-scanner", category: "app")
 
 // MARK: - Sprachbefehle
 
@@ -12,7 +16,7 @@ enum Command { case capture, newDocument }
 /// Der zuerst gesagte Befehl gewinnt, damit „Aufnehmen … neues Dokument“ nie die Seite verschluckt.
 func command(in text: String) -> Command? {
     let t = text.lowercased()
-    let found: [(String, Command)] = [("aufnehmen", .capture), ("aufnahme", .capture), ("neues dokument", .newDocument)]
+    let found: [(String, Command)] = [("aufnehmen", .capture), ("aufnahme", .capture), ("foto", .capture), ("neues dokument", .newDocument)]
     return found.compactMap { word, cmd in t.range(of: word).map { ($0.lowerBound, cmd) } }
         .min { $0.0 < $1.0 }?.1
 }
@@ -58,6 +62,7 @@ final class VoiceListener {
             guard let self else { return }
             self.lock.withLock { self.request }?.append(buffer)
         }
+        logger.notice("Mikrofon: \(format.sampleRate) Hz, \(format.channelCount) Kanäle")
         do { try engine.start() } catch { onText("Mikrofon: \(error.localizedDescription)") }
     }
 
@@ -75,9 +80,11 @@ final class VoiceListener {
                 let text = result?.bestTranscription.formattedString ?? ""
                 if !text.isEmpty { self.onText("Gehört: " + text.suffix(60)) }
                 if let cmd = command(in: text) {
+                    logger.notice("Sprachbefehl: \(String(describing: cmd), privacy: .public)")
                     self.onCommand(cmd)
                     self.restart(after: 1) // Pause, damit der Wortrest nicht doppelt auslöst
                 } else if let error {
+                    logger.notice("Sprachfehler: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
                     if (error as NSError).code != 1110 { self.onText("Sprache: \(error.localizedDescription)") } // 1110 = Stille
                     self.restart(after: 0.5)
                 } else if result?.isFinal == true {
@@ -204,9 +211,6 @@ final class Camera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable
                     guard session.canAddOutput(output) else { throw ScanError("liefert keine Fotos") }
                     session.addOutput(output)
                 }
-                if let size = device.activeFormat.supportedMaxPhotoDimensions.max(by: { $0.width < $1.width }) {
-                    output.maxPhotoDimensions = size
-                }
             } catch {
                 DispatchQueue.main.async { onError("Kamera \(device.localizedName): \(error.localizedDescription)") }
             }
@@ -225,9 +229,14 @@ final class Camera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable
                     connection.automaticallyAdjustsVideoMirroring = false
                     connection.isVideoMirrored = false
                 }
-                waiting = continuation
                 let settings = AVCapturePhotoSettings()
-                settings.maxPhotoDimensions = output.maxPhotoDimensions
+                // Erst hier lesen: das aktive Format ändert sich nach dem Start, eine alte Größe lässt capturePhoto abstürzen.
+                let device = (session.inputs.first as? AVCaptureDeviceInput)?.device
+                if let size = device?.activeFormat.supportedMaxPhotoDimensions.max(by: { $0.width < $1.width }) {
+                    output.maxPhotoDimensions = size
+                    settings.maxPhotoDimensions = size
+                }
+                waiting = continuation
                 output.capturePhoto(with: settings, delegate: self)
             }
         }
@@ -266,7 +275,7 @@ final class Scanner: ObservableObject {
     @Published var devices: [AVCaptureDevice] = []
     @Published var deviceID = "" { didSet { if deviceID != oldValue { selectCamera() } } }
     @Published var pages: [Page] = []
-    @Published var status = "Bereit"
+    @Published var status = "Bereit" { didSet { logger.notice("Status: \(self.status, privacy: .public)") } }
     @Published var heard = "Sprache startet …"
     let camera = Camera()
     private let voice = VoiceListener()
@@ -407,6 +416,7 @@ enum Main {
 
 func selftest() throws {
     precondition(command(in: "Aufnehmen") == .capture)
+    precondition(command(in: "Mach ein Foto") == .capture)
     precondition(command(in: "Ja, neues Dokument.") == .newDocument)
     precondition(command(in: "aufnehmen und neues Dokument") == .capture)
     precondition(command(in: "ein Dokument") == nil)
