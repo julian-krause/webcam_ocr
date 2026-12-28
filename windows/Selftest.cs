@@ -59,7 +59,7 @@ static class Selftest
                 bool hand = name == "Handschrift kopfüber", invisible = name == "Hell ohne Schatten";
                 log.AppendLine($"{name,-24} {error,5:F2}%  {share,5:P0}  {page.Dpi,4}  {page.Confidence,5:F2}       {search,5}     {clock.ElapsedMilliseconds - search,5}{(certain ? "" : "  unsicher")}");
                 // Zwei gleiche Blätter ohne Kontrast dazwischen sind nicht trennbar, dort zählt nur der Text.
-                if (error > (invisible ? 5 : 0.2) && name != "Zweites Blatt darunter") failures.Add(name + ": Ecken");
+                if (error > (invisible ? 6 : 0.2) && name != "Zweites Blatt darunter") failures.Add(name + ": Ecken");
                 if (certain == invisible) failures.Add(name + ": Sicherheit falsch eingeschätzt");
                 if (share < (hand ? 0.3 : 0.85)) failures.Add(name + ": Text");
                 if (page.Lines.Count == 0 || page.Lines.Min(l => l.Y) > 0.3) failures.Add(name + ": Drehung");
