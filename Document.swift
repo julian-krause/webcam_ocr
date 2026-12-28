@@ -335,7 +335,7 @@ func makePage(_ photo: CIImage, _ quad: Quad, certain: Bool) throws -> Page {
     }
 
     let image = try render(page)
-    guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+    guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.9])
     else { throw ScanError("Bild konnte nicht gespeichert werden") }
     let lines = try recognize(image)
     let characters = lines.reduce(0) { $0 + $1.text.count }
@@ -346,13 +346,16 @@ func makePage(_ photo: CIImage, _ quad: Quad, certain: Bool) throws -> Page {
                 certain: certain, lines: lines.map { ($0.text, $0.box) })
 }
 
+/// Gemessen: darunter wird 8-Punkt-Schrift lückenhaft gelesen, darüber vollständig.
+let minimumDPI = 180
+
 extension Page {
     /// Was der Nutzer prüfen sollte, bevor das Papier weggelegt wird.
     var warning: String? {
         if !certain { return "Blattkante unsicher, dunklere Unterlage verwenden" }
         if lines.isEmpty { return "kein Text erkannt" }
         if confidence < 0.6 { return "Text schlecht lesbar, bitte prüfen" }
-        if dpi < 100 { return "nur \(dpi) dpi, Blatt näher heran" }
+        if dpi < minimumDPI { return "nur \(dpi) dpi, kleine Schrift evtl. unlesbar" }
         return nil
     }
 }

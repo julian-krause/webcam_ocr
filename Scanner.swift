@@ -49,9 +49,16 @@ final class Scanner: ObservableObject {
     }
 
     private func refreshDevices() {
-        devices = Camera.devices
+        let known = devices
+        // iPhone zuerst: es hat ein Vielfaches der Auflösung. Schreibtischansichten zuletzt.
+        devices = Camera.devices.sorted { rank($0) < rank($1) }
+        if let phone = devices.first, phone.isContinuityCamera, !known.contains(phone) { deviceID = phone.uniqueID }
         if !devices.contains(where: { $0.uniqueID == deviceID }) { deviceID = devices.first?.uniqueID ?? "" }
         if devices.isEmpty { live = LiveSheet(); status = "Keine Kamera gefunden" }
+    }
+
+    private func rank(_ device: AVCaptureDevice) -> Int {
+        device.isContinuityCamera ? 0 : device.deviceType == .deskViewCamera ? 2 : 1
     }
 
     private func selectCamera() {
@@ -183,7 +190,7 @@ struct Preview: NSViewRepresentable {
                 path.addLines(between: quad.scaled(image.width, image.height).corners.map { $0 + image.origin })
                 path.closeSubpath()
             }
-            let color: NSColor = !live.steady ? .systemYellow : live.certain ? .systemGreen : .systemOrange
+            let color: NSColor = !live.steady ? .systemYellow : live.good ? .systemGreen : .systemOrange
             outline.path = path
             outline.strokeColor = color.cgColor
             outline.fillColor = color.withAlphaComponent(0.15).cgColor

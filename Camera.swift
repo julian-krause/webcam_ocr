@@ -4,7 +4,7 @@ import CoreImage
 /// Was die Vorschau gerade zeigt. Ecken in Anteilen des Bildes (0...1, Ursprung unten links).
 struct LiveSheet: Equatable {
     var quad: Quad?
-    var certain = false
+    var good = false // Kanten sicher und genug Auflösung
     var steady = false
     var hint = "Blatt ins Bild legen"
     var imageSize = CGSize(width: 4, height: 3)
@@ -22,6 +22,7 @@ final class Camera: NSObject, @unchecked Sendable {
     private var history: [Quad] = []
     private var misses = 0
     private var lastFrame = 0.0
+    private var photoScale: CGFloat = 1 // Foto ist so viel größer als das Livebild
 
     static var devices: [AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera, .deskViewCamera],
@@ -48,6 +49,9 @@ final class Camera: NSObject, @unchecked Sendable {
             } catch {
                 DispatchQueue.main.async { onError("Kamera \(device.localizedName): \(error.localizedDescription)") }
             }
+            // iPhone: ohne diesen Schalter liefert macOS nur Videoauflösung statt 12 Megapixel. Muss vor dem Start stehen.
+            // Apple führt ihn als veraltet, maxPhotoDimensions bietet fürs iPhone am Mac aber nur 1920 x 1440 an.
+            if output.connection(with: .video) != nil { output.isHighResolutionCaptureEnabled = device.isContinuityCamera }
             for connection in [output.connection(with: .video), video.connection(with: .video)].compactMap({ $0 }) {
                 Self.disableMirroring(connection)
             }
@@ -57,6 +61,8 @@ final class Camera: NSObject, @unchecked Sendable {
             if locked, let format = Self.bestFormat(device) { device.activeFormat = format }
             if !session.isRunning { session.startRunning() }
             if locked { device.unlockForConfiguration() }
+            let width = CGFloat(device.activeFormat.formatDescription.dimensions.width)
+            liveQueue.async { self.photoScale = device.isContinuityCamera ? 4032 / width : 1; self.history = [] }
             logger.notice("Kameraformat: \(device.activeFormat.formatDescription.dimensions.width) x \(device.activeFormat.formatDescription.dimensions.height)")
         }
     }
@@ -92,7 +98,9 @@ final class Camera: NSObject, @unchecked Sendable {
                 settings.photoQualityPrioritization = output.maxPhotoQualityPrioritization
                 // Erst hier lesen: das aktive Format ändert sich nach dem Start, eine alte Größe lässt capturePhoto abstürzen.
                 let device = (session.inputs.first as? AVCaptureDeviceInput)?.device
-                if let size = device?.activeFormat.supportedMaxPhotoDimensions.max(by: { $0.width < $1.width }) {
+                if output.isHighResolutionCaptureEnabled {
+                    settings.isHighResolutionPhotoEnabled = true
+                } else if let size = device?.activeFormat.supportedMaxPhotoDimensions.max(by: { $0.width < $1.width }) {
                     output.maxPhotoDimensions = size
                     settings.maxPhotoDimensions = size
                 }
@@ -106,6 +114,7 @@ final class Camera: NSObject, @unchecked Sendable {
 extension Camera: AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let image = photo.fileDataRepresentation().flatMap { CIImage(data: $0, options: [.applyOrientationProperty: true]) }
+        if let image { logger.notice("Foto: \(Int(image.extent.width)) x \(Int(image.extent.height))") }
         queue.async { [self] in
             if let image, error == nil { waiting?.resume(returning: image) }
             else { waiting?.resume(throwing: error ?? ScanError("Foto fehlgeschlagen")) }
@@ -131,9 +140,11 @@ extension Camera: AVCaptureVideoDataOutputSampleBufferDelegate {
             live.quad = Quad(corners: (0..<4).map { i in
                 history.reduce(CGPoint.zero) { $0 + $1.corners[i] } * (1 / CGFloat(history.count))
             })
-            live.certain = certain
+            let dpi = Int((found.area / (8.27 * 11.69)).squareRoot() * photoScale) // angenommen A4
+            live.good = certain && dpi >= minimumDPI
             live.steady = history.count >= 4
-            live.hint = !live.steady ? "Ruhig halten" : certain ? "Bereit: „Aufnehmen“ sagen" : "Kante unsicher, dunklere Unterlage verwenden"
+            live.hint = !live.steady ? "Ruhig halten" : !certain ? "Kante unsicher, dunklere Unterlage verwenden"
+                : live.good ? "Bereit (\(dpi) dpi): „Aufnehmen“ sagen" : "Nur \(dpi) dpi: näher heran oder iPhone als Kamera wählen"
         } catch {
             misses += 1
             if misses < 3, let last = history.last { // einzelner Aussetzer lässt den Rahmen nicht flackern

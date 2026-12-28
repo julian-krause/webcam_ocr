@@ -16,7 +16,7 @@ public record Page(byte[] Jpeg, int Width, int Height, bool IsA4, int Dpi, doubl
         !Certain ? "Blattkante unsicher, dunklere Unterlage verwenden"
         : Lines.Count == 0 ? "kein Text erkannt"
         : Confidence < 0.7 ? "Text schlecht lesbar, bitte prüfen"
-        : Dpi < 100 ? $"nur {Dpi} dpi, Blatt näher heran"
+        : Dpi < 180 ? $"nur {Dpi} dpi, kleine Schrift evtl. unlesbar"
         : null;
 
     public static Page Make(Mat photo, Quad quad, bool certain)
@@ -35,7 +35,7 @@ public record Page(byte[] Jpeg, int Width, int Height, bool IsA4, int Dpi, doubl
             return (Image: image, Lines: lines, Score: lines.Where(l => l.Confidence > 0.5).Sum(l => l.Confidence * l.Text.Length));
         }).ToList();
         var best = tries.MaxBy(t => t.Score);
-        Cv2.ImEncode(".jpg", best.Image, out var jpeg, new ImageEncodingParam(ImwriteFlags.JpegQuality, 80));
+        Cv2.ImEncode(".jpg", best.Image, out var jpeg, new ImageEncodingParam(ImwriteFlags.JpegQuality, 90));
         var page = new Page(jpeg, best.Image.Width, best.Image.Height, isA4, dpi,
             best.Lines.Sum(l => l.Confidence * l.Text.Length) / Math.Max(1, best.Lines.Sum(l => l.Text.Length)), certain, best.Lines);
         foreach (var t in tries) t.Image.Dispose();
