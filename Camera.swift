@@ -23,10 +23,10 @@ final class Camera: NSObject, @unchecked Sendable {
     private var misses = 0
     private var lastFrame = 0.0
     private var photoScale: CGFloat = 1 // Foto ist so viel größer als das Livebild
-    private var isDeskView = false // Apple liefert sie nur in Videoauflösung
 
+    /// Ohne Schreibtischansicht: Apple liefert sie nur in Videoauflösung, zu grob für Dokumente.
     static var devices: [AVCaptureDevice] {
-        AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera, .deskViewCamera],
+        AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
                                          mediaType: .video, position: .unspecified).devices
     }
 
@@ -65,7 +65,6 @@ final class Camera: NSObject, @unchecked Sendable {
             let width = CGFloat(device.activeFormat.formatDescription.dimensions.width)
             liveQueue.async { 
                 self.photoScale = device.isContinuityCamera ? 4032 / width : 1
-                self.isDeskView = device.deviceType == .deskViewCamera
                 self.history = []
             }
             logger.notice("Kamera: \(device.deviceType.rawValue, privacy: .public) \(device.activeFormat.formatDescription.dimensions.width) x \(device.activeFormat.formatDescription.dimensions.height)")
@@ -149,7 +148,6 @@ extension Camera: AVCaptureVideoDataOutputSampleBufferDelegate {
             live.good = certain && dpi >= minimumDPI
             live.steady = history.count >= 4
             live.hint = !live.steady ? "Ruhig halten" : !certain ? "Kante unsicher, dunklere Unterlage verwenden"
-                : !live.good && isDeskView ? "Nur \(dpi) dpi: Schreibtischansicht ist zu grob, Hauptkamera wählen"
                 : live.good ? "Bereit (\(dpi) dpi): „Aufnehmen“ sagen" : found.liesAcross(image.extent.size) ? "Nur \(dpi) dpi: Blatt um 90° drehen"
                 : "Nur \(dpi) dpi: näher heran oder bessere Kamera wählen"
         } catch {

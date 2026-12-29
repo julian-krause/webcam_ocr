@@ -50,7 +50,7 @@ final class Scanner: ObservableObject {
 
     private func refreshDevices() {
         let known = devices
-        // Eigens angeschlossene Kamera zuerst, dann iPhone, dann eingebaute. Schreibtischansichten zuletzt.
+        // Eigens angeschlossene Kamera zuerst, dann iPhone, dann eingebaute.
         devices = Camera.devices.sorted { rank($0) < rank($1) }
         if let best = devices.first, rank(best) < 2, !known.contains(best) { deviceID = best.uniqueID }
         if !devices.contains(where: { $0.uniqueID == deviceID }) { deviceID = devices.first?.uniqueID ?? "" }
@@ -58,7 +58,7 @@ final class Scanner: ObservableObject {
     }
 
     private func rank(_ device: AVCaptureDevice) -> Int {
-        device.isContinuityCamera ? 1 : device.deviceType == .deskViewCamera ? 3 : device.deviceType == .external ? 0 : 2
+        device.isContinuityCamera ? 1 : device.deviceType == .external ? 0 : 2
     }
 
     private func selectCamera() {
@@ -213,7 +213,7 @@ struct ContentView: View {
         VStack(spacing: 12) {
             HStack {
                 Picker("Kamera", selection: $scanner.deviceID) {
-                    ForEach(scanner.devices, id: \.uniqueID) { Text($0.localizedName + ($0.deviceType == .deskViewCamera ? " (nur Videoqualität)" : "")).tag($0.uniqueID) }
+                    ForEach(scanner.devices, id: \.uniqueID) { Text($0.localizedName).tag($0.uniqueID) }
                 }
                 Button("Ordner öffnen") {
                     try? FileManager.default.createDirectory(at: Scanner.folder, withIntermediateDirectories: true)
