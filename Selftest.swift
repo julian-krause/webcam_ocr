@@ -151,6 +151,7 @@ func selftest(output: String?) throws {
             let top = page.lines.max { $0.box.maxY < $1.box.maxY }
             if (top?.box.midY ?? 0) < 0.7 { failures.append("\(scene.name): Drehung") }
             if words < (scene.name == "Handschrift kopfüber" ? 0.3 : 0.85) { failures.append("\(scene.name): Text") }
+            if !page.ocria { failures.append("\(scene.name): OCRia lief nicht") }
             if !page.isA4 { failures.append("\(scene.name): nicht A4") }
         } catch { lock.lock(); defer { lock.unlock() }; print(scene.name, error.localizedDescription); failures.append("\(scene.name): \(error.localizedDescription)") }
     }

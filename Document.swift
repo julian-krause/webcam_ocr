@@ -322,6 +322,7 @@ struct Page: Identifiable {
     let dpi: Int // echte Auflösung des Fotos, nicht die des vergrößerten Bildes
     let confidence: Float // 0...1, nach Textlänge gewichtet
     let certain: Bool // Blattkanten sicher gefunden
+    let ocria: Bool // false: OCRia lief nicht, Text stammt von der Apple-Erkennung
     let lines: [(text: String, box: CGRect)] // Box normiert, Ursprung unten links
 }
 
@@ -350,6 +351,43 @@ func render(_ image: CIImage) throws -> CGImage {
     return result
 }
 
+/// Von build.sh eingerichtet. Eigener Modellordner, weil andere Projekte im gemeinsamen Cache noch OCRia-nano-1.0 brauchen.
+private let ocriaFolder = URL.applicationSupportDirectory.appending(path: "Webcam-Scanner/ocria")
+
+/// Liest die fertige Seite mit OCRia-nano-1.5 (LiteParse), lokal und mit gesperrtem Netzwerk.
+func recognizeOCRia(_ jpeg: Data) throws -> [Line] {
+    struct Output: Decodable {
+        struct Item: Decodable { let text: String; let x, y, width, height: CGFloat; let confidence: Float? }
+        struct Sheet: Decodable { let width, height: CGFloat; let text_items: [Item] }
+        let pages: [Sheet]
+    }
+    // Eingabe als Datei statt Pipe: kein Verklemmen. Sofort nach dem Öffnen gelöscht, es bleibt kein Dokument liegen.
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try jpeg.write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let input = try FileHandle(forReadingFrom: file), output = Pipe(), process = Process()
+    try FileManager.default.removeItem(at: file)
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+    process.arguments = ["-p", "(version 1)(allow default)(deny network*)", ocriaFolder.appending(path: "venv/bin/python").path, "-I",
+                         ocriaFolder.appending(path: "venv/bin/lit").path, "parse", "-", "--format", "json", "--ocr-backend", "ocria-nano", "-q"]
+    process.environment = ProcessInfo.processInfo.environment.merging(["LITEPARSE_MODEL_DIR": ocriaFolder.appending(path: "models").path]) { $1 }
+    process.standardInput = input
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let timeout = DispatchWorkItem { process.terminate() } // hängt es, soll die Seite trotzdem gespeichert werden
+    DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: timeout)
+    let json = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    timeout.cancel()
+    guard process.terminationStatus == 0, let sheet = try JSONDecoder().decode(Output.self, from: json).pages.first
+    else { throw ScanError("OCRia-Fehler \(process.terminationStatus)") }
+    return sheet.text_items.map {
+        Line(text: $0.text, box: CGRect(x: $0.x / sheet.width, y: 1 - ($0.y + $0.height) / sheet.height, width: $0.width / sheet.width, height: $0.height / sheet.height),
+             confidence: $0.confidence ?? 1, quarterTurns: 0)
+    }
+}
+
 func makePage(_ photo: CIImage, _ quad: Quad, certain: Bool) throws -> Page {
     let flat = cleaned(flatten(photo, quad))
 
@@ -370,13 +408,19 @@ func makePage(_ photo: CIImage, _ quad: Quad, certain: Bool) throws -> Page {
     let image = try render(page)
     guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.9])
     else { throw ScanError("Bild konnte nicht gespeichert werden") }
-    let lines = try recognize(image)
+    var ocria = true
+    let lines: [Line]
+    do { lines = try recognizeOCRia(jpeg) } catch {
+        logger.error("OCRia: \(error.localizedDescription, privacy: .public)")
+        ocria = false
+        lines = try recognize(image)
+    }
     let characters = lines.reduce(0) { $0 + $1.text.count }
     let long = max(page.extent.width, page.extent.height), short = min(page.extent.width, page.extent.height)
     return Page(jpeg: jpeg, isA4: abs(long / short - 297.0 / 210) < 0.01,
                 dpi: Int((quad.area / (long * short)).squareRoot() * long / 11.69),
                 confidence: characters == 0 ? 0 : lines.reduce(0) { $0 + $1.confidence * Float($1.text.count) } / Float(characters),
-                certain: certain, lines: lines.map { ($0.text, $0.box) })
+                certain: certain, ocria: ocria, lines: lines.map { ($0.text, $0.box) })
 }
 
 /// Gemessen: darunter wird 8-Punkt-Schrift lückenhaft gelesen, darüber vollständig.
@@ -386,8 +430,9 @@ extension Page {
     /// Was der Nutzer prüfen sollte, bevor das Papier weggelegt wird.
     var warning: String? {
         if !certain { return "Blattkante unsicher, dunklere Unterlage verwenden" }
+        if !ocria { return "OCRia lief nicht, Text von der Apple-Erkennung" }
         if lines.isEmpty { return "kein Text erkannt" }
-        if confidence < 0.6 { return "Text schlecht lesbar, bitte prüfen" }
+        if confidence < 0.9 { return "Text schlecht lesbar, bitte prüfen" }  // gemessen: darunter sind über 10 % der Zeichen falsch
         if dpi < minimumDPI { return "nur \(dpi) dpi, kleine Schrift evtl. unlesbar" }
         return nil
     }
