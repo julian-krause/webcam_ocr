@@ -24,6 +24,12 @@ struct Quad: Equatable {
     var isConvex: Bool {
         (0..<4).allSatisfy { cross(corners[($0 + 1) % 4] - corners[$0], corners[($0 + 2) % 4] - corners[($0 + 1) % 4]) < 0 }
     }
+    /// Hochkant im Querbild oder umgekehrt: so gehen bis zu 30 % der Auflösung verloren.
+    func liesAcross(_ frame: CGSize) -> Bool {
+        let width = hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y)
+        let height = hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y)
+        return (width > height) != (frame.width > frame.height)
+    }
     func scaled(_ x: CGFloat, _ y: CGFloat) -> Quad { Quad(corners: corners.map { CGPoint(x: $0.x * x, y: $0.y * y) }) }
     func maxDistance(to other: Quad) -> CGFloat {
         zip(corners, other.corners).map { hypot($0.x - $1.x, $0.y - $1.y) }.max()!
@@ -56,38 +62,64 @@ struct Bitmap {
     }
 }
 
+/// Grobe Lage laut Vision, in Anteilen des Bildes. Bei 16:9 verschätzt es sich je nach Ansicht, daher drei:
+/// ganzes Bild, um 90° gedreht und mittleres Quadrat.
+private func roughSheets(_ image: CIImage) throws -> [(quad: Quad, confidence: Float)] {
+    let e = image.extent, side = min(e.width, e.height)
+    let square = CGRect(x: e.midX - side / 2, y: e.midY - side / 2, width: side, height: side)
+    let views: [(CIImage, (CGPoint) -> CGPoint)] = [
+        (image, { $0 }),
+        (image.oriented(.right), { CGPoint(x: 1 - $0.y, y: $0.x) }),
+        (image.cropped(to: square), { CGPoint(x: (square.minX - e.minX + $0.x * side) / e.width, y: (square.minY - e.minY + $0.y * side) / e.height) }),
+    ]
+    return try views.compactMap { view, back in
+        let request = VNDetectDocumentSegmentationRequest()
+        try VNImageRequestHandler(ciImage: view).perform([request])
+        guard let f = request.results?.first, f.confidence > 0.5 else { return nil }
+        let ring = [f.topLeft, f.topRight, f.bottomRight, f.bottomLeft].map(back)
+        let first = ring.indices.min { ring[$0].x - ring[$0].y < ring[$1].x - ring[$1].y }! // oben links
+        return (Quad(corners: (0..<4).map { ring[(first + $0) % 4] }), f.confidence)
+    }
+}
+
 /// Vision liefert die grobe Lage, danach wird jede Blattkante im Bild gesucht und als Gerade angepasst.
 /// Ergebnis in Pixeln des Bildes (Ursprung 0,0). certain = false: Kanten heben sich kaum vom Tisch ab.
 func locateSheet(_ image: CIImage) throws -> (quad: Quad, certain: Bool) {
-    let request = VNDetectDocumentSegmentationRequest()
-    try VNImageRequestHandler(ciImage: image).perform([request])
-    guard let found = request.results?.first, found.confidence > 0.5 else { throw ScanError("Kein Blatt erkannt") }
     let bitmap = Bitmap(image, maxSide: 1600)
     let w = CGFloat(bitmap.width), h = CGFloat(bitmap.height)
-    let rough = Quad(corners: [found.topLeft, found.topRight, found.bottomRight, found.bottomLeft]).scaled(w, h)
-    guard rough.isConvex, rough.area > 0.06 * w * h else { throw ScanError("Kein Blatt erkannt") }
-
-    let (first, _) = refine(rough, in: bitmap, reach: 0.028 * max(w, h))
-    let (fine, sides) = refine(first, in: bitmap, reach: 0.008 * max(w, h))
-    let quad = sides >= 3 ? fine : rough // zu wenig Kontrast: nicht an Zufallskanten anpassen
-    let aspect = trueAspect(quad, imageSize: CGSize(width: w, height: h))
-    guard quad.isConvex, sides >= 3 || (found.confidence > 0.9 && a4Range.contains(max(aspect, 1 / aspect)))
-    else { throw ScanError("Kein Blatt erkannt") }
+    var best: (quad: Quad, sides: Int, score: CGFloat)?
+    var fallback: Quad?
+    for (view, confidence) in try roughSheets(image) {
+        let rough = view.scaled(w, h)
+        guard rough.isConvex, rough.area > 0.06 * w * h else { continue }
+        let first = refine(rough, in: bitmap, reach: 0.028 * max(w, h))
+        let fine = refine(first.quad, in: bitmap, reach: 0.008 * max(w, h))
+        if fine.sides >= 3, fine.quad.isConvex {
+            // Belegte Kanten zählen am meisten, bei gleich guten gewinnt das größere Viereck.
+            let score = fine.score * fine.score * (fine.quad.area / (w * h)).squareRoot()
+            if best == nil || (fine.sides, score) > (best!.sides, best!.score) { best = (fine.quad, fine.sides, score) }
+        }
+        // Zu wenig Kontrast: nicht an Zufallskanten anpassen, sondern Vision glauben, wenn es A4-förmig ist.
+        let aspect = trueAspect(rough, imageSize: CGSize(width: w, height: h))
+        if confidence > 0.9, a4Range.contains(max(aspect, 1 / aspect)), fallback == nil { fallback = rough }
+    }
+    guard let quad = best?.quad ?? fallback else { throw ScanError("Kein Blatt erkannt") }
     // Abgeschnitten, wenn eine Ecke außerhalb liegt oder eine ganze Seite am Bildrand klebt.
     let margin = 0.01 * max(w, h)
     let distances: [(CGPoint) -> CGFloat] = [{ $0.x }, { $0.y }, { w - $0.x }, { h - $0.y }]
     guard distances.allSatisfy({ d in quad.corners.allSatisfy { d($0) > -margin / 2 } && quad.corners.filter { d($0) < margin }.count < 2 })
     else { throw ScanError("Blatt ragt aus dem Bild") }
-    return (quad.scaled(image.extent.width / w, image.extent.height / h), sides >= 3)
+    return (quad.scaled(image.extent.width / w, image.extent.height / h), best?.sides == 4)
 }
 
 /// Sucht quer zu jeder Seite nach Helligkeits- und Farbkanten und legt per RANSAC eine Gerade hindurch.
 /// Liefert auch, wie viele der vier Seiten im Bild wirklich belegt sind.
-func refine(_ quad: Quad, in bitmap: Bitmap, reach: CGFloat) -> (Quad, sides: Int) {
+func refine(_ quad: Quad, in bitmap: Bitmap, reach: CGFloat) -> (quad: Quad, sides: Int, score: CGFloat) {
     var random = SeededGenerator(state: 7)
     let samples = 64, range = Int(reach.rounded())
     var lines: [(CGPoint, CGPoint)] = []
     var supported = 0
+    var total: CGFloat = 0
 
     for side in 0..<4 {
         let a = quad.corners[side], b = quad.corners[(side + 1) % 4]
@@ -146,6 +178,7 @@ func refine(_ quad: Quad, in bitmap: Bitmap, reach: CGFloat) -> (Quad, sides: In
                 if score > best.score { best = (score, start, slope) }
             }
         }
+        total += best.score / CGFloat(samples)
         var (start, slope) = (best.start, best.slope)
         let hits = inliers(start, slope, 2)
         if hits.count >= samples * 2 / 5 {
@@ -167,7 +200,7 @@ func refine(_ quad: Quad, in bitmap: Bitmap, reach: CGFloat) -> (Quad, sides: In
         let corner = abs(denominator) < 1e-6 ? quad.corners[i] : p + u * (cross(q - p, v) / denominator)
         corners.append(hypot(corner.x - quad.corners[i].x, corner.y - quad.corners[i].y) < 3 * reach ? corner : quad.corners[i])
     }
-    return (Quad(corners: corners), supported)
+    return (Quad(corners: corners), supported, total)
 }
 
 /// Fester Startwert: gleiches Bild ergibt immer das gleiche Ergebnis.

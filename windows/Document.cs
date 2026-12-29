@@ -12,6 +12,9 @@ public record Quad(Point2d[] Corners)
     public double Area => Math.Abs(Enumerable.Range(0, 4).Sum(i => Cross(Corners[i], Corners[(i + 1) % 4]))) / 2;
     public bool IsConvex => Enumerable.Range(0, 4).All(i =>
         Cross(Corners[(i + 1) % 4] - Corners[i], Corners[(i + 2) % 4] - Corners[(i + 1) % 4]) > 0);
+    /// Hochkant im Querbild oder umgekehrt: so gehen bis zu 30 % der Auflösung verloren.
+    public bool LiesAcross(double width, double height) =>
+        Corners[0].DistanceTo(Corners[1]) > Corners[1].DistanceTo(Corners[2]) != width > height;
     public Quad Scaled(double x, double y) => new(Corners.Select(p => new Point2d(p.X * x, p.Y * y)).ToArray());
     public double MaxDistance(Quad other) => Corners.Zip(other.Corners, (a, b) => a.DistanceTo(b)).Max();
 }
@@ -58,7 +61,7 @@ public static class Document
         Func<Point2d, double>[] distances = [p => p.X, p => p.Y, p => w - p.X, p => h - p.Y];
         if (distances.Any(d => best.Quad.Corners.Any(p => d(p) <= -margin / 2) || best.Quad.Corners.Count(p => d(p) < margin) >= 2))
             throw new ScanException("Blatt ragt aus dem Bild");
-        return (best.Quad.Scaled(photo.Width / w, photo.Height / h), best.Sides >= 3);
+        return (best.Quad.Scaled(photo.Width / w, photo.Height / h), best.Sides == 4);
     }
 
     /// Mögliche Blätter: viereckige Umrisse aus Kanten- und Helligkeitsbildern.

@@ -120,6 +120,8 @@ func selftest(output: String?) throws {
         scene("Quer", table: dark, size: CGSize(width: 1920, height: 1440), tiltX: 0.1, tiltY: 0.1, turn: .pi / 2 + 0.05, fill: 0.95, seed: 9),
         scene("Schiefer Druck", table: wood, tiltX: 0.1, tiltY: 0, turn: 0, fill: 0.8, printSkew: 1.5, seed: 10),
         scene("Handschrift kopfüber", table: wood, tiltX: 0.1, tiltY: 0.05, turn: .pi, fill: 0.85, handwritten: true, seed: 11),
+        scene("4K hochkant", table: dark, size: CGSize(width: 3840, height: 2160), tiltX: 0.08, tiltY: 0.04, turn: 0.02, fill: 0.88, seed: 22),
+        scene("4K quer", table: wood, size: CGSize(width: 3840, height: 2160), tiltX: 0.08, tiltY: 0.04, turn: .pi / 2 + 0.02, fill: 1.25, seed: 20),
     ]
     var pages: [Page] = [], failures: [String] = []
     print("Szene                    Ecken alt   neu    Wörter  dpi  Sicherheit  ms")
@@ -152,6 +154,9 @@ func selftest(output: String?) throws {
             if !page.isA4 { failures.append("\(scene.name): nicht A4") }
         } catch { lock.lock(); defer { lock.unlock() }; print(scene.name, error.localizedDescription); failures.append("\(scene.name): \(error.localizedDescription)") }
     }
+    let wide = CGSize(width: 3840, height: 2160)
+    if !Quad(corners: [.init(x: 0, y: 9), .init(x: 6, y: 9), .init(x: 6, y: 0), .init(x: 0, y: 0)]).liesAcross(wide)
+        || Quad(corners: [.init(x: 0, y: 6), .init(x: 9, y: 6), .init(x: 9, y: 0), .init(x: 0, y: 0)]).liesAcross(wide) { failures.append("Lage-Hinweis") }
     pages = ordered.compactMap { $0 }
     let cut = scene("Angeschnitten", table: wood, tiltX: 0.45, tiltY: 0.12, turn: 0.1, fill: 0.9, seed: 2)
     if (try? locateSheet(cut.photo)) != nil { failures.append("Angeschnittenes Blatt nicht abgelehnt") }

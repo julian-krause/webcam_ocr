@@ -70,7 +70,7 @@ public partial class MainWindow : Window
     void ShowLive(LiveSheet live)
     {
         Video.Source = BitmapSource.Create(live.Width, live.Height, 96, 96, PixelFormats.Bgr24, null, live.Pixels, live.Width * 3);
-        var color = !live.Steady ? Colors.Gold : live.Certain ? Colors.LimeGreen : Colors.DarkOrange;
+        var color = !live.Steady ? Colors.Gold : live.Good ? Colors.LimeGreen : Colors.DarkOrange;
         Outline.Points = new PointCollection(live.Quad?.Scaled(live.Width, live.Height).Corners.Select(p => new Point(p.X, p.Y)) ?? []);
         Outline.Stroke = new SolidColorBrush(color);
         Outline.Fill = new SolidColorBrush(color) { Opacity = 0.15 };

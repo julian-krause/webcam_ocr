@@ -11,12 +11,15 @@ public record Line(string Text, double X, double Y, double Width, double Height,
 
 public record Page(byte[] Jpeg, int Width, int Height, bool IsA4, int Dpi, double Confidence, bool Certain, List<Line> Lines)
 {
+    /// Gemessen: darunter wird 8-Punkt-Schrift lückenhaft gelesen, darüber vollständig.
+    public const int MinimumDpi = 180;
+
     /// Was der Nutzer prüfen sollte, bevor das Papier weggelegt wird.
     public string? Warning =>
         !Certain ? "Blattkante unsicher, dunklere Unterlage verwenden"
         : Lines.Count == 0 ? "kein Text erkannt"
         : Confidence < 0.7 ? "Text schlecht lesbar, bitte prüfen"
-        : Dpi < 180 ? $"nur {Dpi} dpi, kleine Schrift evtl. unlesbar"
+        : Dpi < MinimumDpi ? $"nur {Dpi} dpi, kleine Schrift evtl. unlesbar"
         : null;
 
     public static Page Make(Mat photo, Quad quad, bool certain)

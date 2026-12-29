@@ -5,7 +5,7 @@ using OpenCvSharp;
 namespace WebcamScanner;
 
 /// Was die Vorschau gerade zeigt. Ecken in Anteilen des Bildes (0...1).
-public record LiveSheet(byte[] Pixels, int Width, int Height, Quad? Quad, bool Certain, bool Steady, string Hint);
+public record LiveSheet(byte[] Pixels, int Width, int Height, Quad? Quad, bool Good, bool Steady, string Hint);
 
 /// Ablauf: Live-Erkennung, Aufnahme, Dokument. Alles außer OnFrame läuft auf dem Oberflächen-Thread.
 /// Ein Dokument = eine PDF-Datei. Sie wird nach jeder Seite neu geschrieben, ein Absturz kostet also nichts.
@@ -56,7 +56,7 @@ public sealed class Scanner(string folder)
         double scale = Math.Min(1, 1600.0 / Math.Max(full.Width, full.Height));
         Cv2.Resize(full, image, new Size(), scale, scale, InterpolationFlags.Area);
         Quad? shown = null;
-        bool certain = false;
+        bool good = false; // Kanten sicher und genug Auflösung
         string hint;
         try
         {
@@ -68,9 +68,13 @@ public sealed class Scanner(string folder)
             misses = 0;
             shown = new Quad(Enumerable.Range(0, 4).Select(i =>
                 history.Aggregate(new Point2d(), (sum, q) => sum + q.Corners[i]) * (1.0 / history.Count)).ToArray());
-            certain = found.Certain;
+            int dpi = (int)(Math.Sqrt(found.Quad.Area / (8.27 * 11.69)) / scale); // angenommen A4
+            good = found.Certain && dpi >= Page.MinimumDpi;
             steady = history.Count >= 3;
-            hint = !steady ? "Ruhig halten" : certain ? "Bereit: „Aufnehmen“ sagen" : "Kante unsicher, dunklere Unterlage verwenden";
+            hint = !steady ? "Ruhig halten" : !found.Certain ? "Kante unsicher, dunklere Unterlage verwenden"
+                : good ? $"Bereit ({dpi} dpi): „Aufnehmen“ sagen"
+                : found.Quad.LiesAcross(image.Width, image.Height) ? $"Nur {dpi} dpi: Blatt um 90° drehen"
+                : $"Nur {dpi} dpi: näher heran oder bessere Kamera wählen";
         }
         catch (ScanException e)
         {
@@ -82,7 +86,7 @@ public sealed class Scanner(string folder)
         }
         var pixels = new byte[image.Width * image.Height * 3];
         System.Runtime.InteropServices.Marshal.Copy(image.Data, pixels, 0, pixels.Length);
-        return new LiveSheet(pixels, image.Width, image.Height, shown, certain, steady, hint);
+        return new LiveSheet(pixels, image.Width, image.Height, shown, good, steady, hint);
     }
 
     public void Run(Command command)

@@ -144,7 +144,8 @@ extension Camera: AVCaptureVideoDataOutputSampleBufferDelegate {
             live.good = certain && dpi >= minimumDPI
             live.steady = history.count >= 4
             live.hint = !live.steady ? "Ruhig halten" : !certain ? "Kante unsicher, dunklere Unterlage verwenden"
-                : live.good ? "Bereit (\(dpi) dpi): „Aufnehmen“ sagen" : "Nur \(dpi) dpi: näher heran oder iPhone als Kamera wählen"
+                : live.good ? "Bereit (\(dpi) dpi): „Aufnehmen“ sagen" : found.liesAcross(image.extent.size) ? "Nur \(dpi) dpi: Blatt um 90° drehen"
+                : "Nur \(dpi) dpi: näher heran oder bessere Kamera wählen"
         } catch {
             misses += 1
             if misses < 3, let last = history.last { // einzelner Aussetzer lässt den Rahmen nicht flackern

@@ -50,15 +50,15 @@ final class Scanner: ObservableObject {
 
     private func refreshDevices() {
         let known = devices
-        // iPhone zuerst: es hat ein Vielfaches der Auflösung. Schreibtischansichten zuletzt.
+        // Eigens angeschlossene Kamera zuerst, dann iPhone, dann eingebaute. Schreibtischansichten zuletzt.
         devices = Camera.devices.sorted { rank($0) < rank($1) }
-        if let phone = devices.first, phone.isContinuityCamera, !known.contains(phone) { deviceID = phone.uniqueID }
+        if let best = devices.first, rank(best) < 2, !known.contains(best) { deviceID = best.uniqueID }
         if !devices.contains(where: { $0.uniqueID == deviceID }) { deviceID = devices.first?.uniqueID ?? "" }
         if devices.isEmpty { live = LiveSheet(); status = "Keine Kamera gefunden" }
     }
 
     private func rank(_ device: AVCaptureDevice) -> Int {
-        device.isContinuityCamera ? 0 : device.deviceType == .deskViewCamera ? 2 : 1
+        device.isContinuityCamera ? 1 : device.deviceType == .deskViewCamera ? 3 : device.deviceType == .external ? 0 : 2
     }
 
     private func selectCamera() {
