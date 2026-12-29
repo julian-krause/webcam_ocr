@@ -213,7 +213,7 @@ struct ContentView: View {
         VStack(spacing: 12) {
             HStack {
                 Picker("Kamera", selection: $scanner.deviceID) {
-                    ForEach(scanner.devices, id: \.uniqueID) { Text($0.localizedName).tag($0.uniqueID) }
+                    ForEach(scanner.devices, id: \.uniqueID) { Text($0.localizedName + ($0.deviceType == .deskViewCamera ? " (nur Videoqualität)" : "")).tag($0.uniqueID) }
                 }
                 Button("Ordner öffnen") {
                     try? FileManager.default.createDirectory(at: Scanner.folder, withIntermediateDirectories: true)
