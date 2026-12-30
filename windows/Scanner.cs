@@ -93,7 +93,7 @@ public sealed class Scanner(string folder)
             hint = e.Message;
             // Einzelner Aussetzer lässt den Rahmen nicht flackern.
             if (++misses < 3 && history.Count > 0) (shown, hint) = (history[^1], "Ruhig halten");
-            else history = [];
+            else (history, hint) = ([], e.Message + ": „Aufnehmen“ speichert das ganze Bild");
         }
         var pixels = new byte[image.Width * image.Height * 3];
         System.Runtime.InteropServices.Marshal.Copy(image.Data, pixels, 0, pixels.Length);
@@ -150,16 +150,20 @@ public sealed class Scanner(string folder)
     {
         Say("Nehme auf …");
         // Kurz warten, bis das Blatt ruhig liegt, sonst verwackelt das Foto.
-        for (int i = 0; i < 40 && !steady; i++) await Task.Delay(50);
+        for (int i = 0; i < 40 && !steady && history.Count > 0; i++) await Task.Delay(50);
         var photos = await NextFrames(3);
         var (photo, quad, certain) = await Task.Run(() =>
         {
             var sharpest = photos.Select(b => Cv2.ImDecode(b, ImreadModes.Color)).OrderByDescending(Sharpness).ToList();
             foreach (var other in sharpest.Skip(1)) other.Dispose();
-            var found = Document.Locate(sharpest[0]);
-            return (sharpest[0], found.Quad, found.Certain);
+            try
+            {
+                var found = Document.Locate(sharpest[0]);
+                return (sharpest[0], (Quad?)found.Quad, found.Certain);
+            }
+            catch (ScanException) { return (sharpest[0], null, false); } // ganzes Foto speichern
         });
-        Beep((1200, 70)); // Blatt sicher im Kasten, ab hier darf umgeblättert werden
+        Beep((1200, 70)); // Foto im Kasten, ab hier darf umgeblättert werden
         Say("Lese Text …");
         Process(async () =>
         {

@@ -92,14 +92,14 @@ final class Scanner: ObservableObject {
     private func capture() async {
         status = "Nehme auf …"
         // Kurz warten, bis das Blatt ruhig liegt, sonst verwackelt das Foto.
-        for _ in 0..<40 where !live.steady { try? await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<40 where live.quad != nil && !live.steady { try? await Task.sleep(for: .milliseconds(50)) }
         do {
             let photo = try await camera.photo()
-            let (quad, certain) = try await Task.detached { try locateSheet(photo) }.value
-            NSSound(named: "Tink")?.play() // Blatt sicher im Kasten, ab hier darf umgeblättert werden
+            let sheet = await Task.detached { try? locateSheet(photo) }.value
+            NSSound(named: "Tink")?.play() // Foto im Kasten, ab hier darf umgeblättert werden
             status = "Lese Text …"
             process {
-                let page = try await Task.detached { try makePage(photo, quad, certain: certain) }.value
+                let page = try await Task.detached { try makePage(photo, sheet?.quad, certain: sheet?.certain ?? false) }.value
                 try await self.store(self.document.pages + [page])
                 self.status = "Seite \(self.document.pages.count) gespeichert" + (page.warning.map { ", aber: \($0)" } ?? "")
                 if page.warning != nil { NSSound(named: "Funk")?.play() }

@@ -73,6 +73,9 @@ static class Selftest
         foreach (var (name, image) in new[] { ("Angeschnittenes Blatt", cut), ("Leerer Tisch", empty) })
             try { Document.Locate(image); failures.Add(name + " nicht abgelehnt"); }
             catch (ScanException e) { log.AppendLine($"{name}: {e.Message}"); }
+        var whole = Page.Make(cut, null, false);
+        if (!whole.Whole || whole.Warning is null) failures.Add("Ganzes Foto ohne Blatterkennung");
+        pages.Add(whole);
         System.IO.File.WriteAllBytes(Path.Combine(output, "alle.pdf"), Page.Pdf(pages));
     }
 

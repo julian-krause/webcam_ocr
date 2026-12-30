@@ -162,6 +162,9 @@ func selftest(output: String?) throws {
     let cut = scene("Angeschnitten", table: wood, tiltX: 0.45, tiltY: 0.12, turn: 0.1, fill: 0.9, seed: 2)
     if (try? locateSheet(cut.photo)) != nil { failures.append("Angeschnittenes Blatt nicht abgelehnt") }
     let empty = CIImage(color: CIColor(red: 0.45, green: 0.32, blue: 0.2)).cropped(to: CGRect(x: 0, y: 0, width: 1328, height: 1760))
+    let whole = try makePage(cut.photo, nil, certain: false)
+    if !whole.whole || whole.warning == nil || similarity(whole.lines.map(\.text).joined(separator: " ")) < 0.5 { failures.append("Ganzes Foto ohne Blatterkennung") }
+    pages.append(whole)
     if (try? locateSheet(empty)) != nil { failures.append("Leerer Tisch als Blatt erkannt") }
 
     let data = try makePDF(pages), pdf = PDFDocument(data: data)!

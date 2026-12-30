@@ -322,6 +322,7 @@ struct Page: Identifiable {
     let dpi: Int // echte Auflösung des Fotos, nicht die des vergrößerten Bildes
     let confidence: Float // 0...1, nach Textlänge gewichtet
     let certain: Bool // Blattkanten sicher gefunden
+    let whole: Bool // kein Blatt gefunden, Seite ist das ganze Foto
     let ocria: Bool // false: OCRia lief nicht, Text stammt von der Apple-Erkennung
     let lines: [(text: String, box: CGRect)] // Box normiert, Ursprung unten links
 }
@@ -388,8 +389,9 @@ func recognizeOCRia(_ jpeg: Data) throws -> [Line] {
     }
 }
 
-func makePage(_ photo: CIImage, _ quad: Quad, certain: Bool) throws -> Page {
-    let flat = cleaned(flatten(photo, quad))
+/// quad = nil: kein Blatt gefunden, dann wird das ganze Foto unverändert zur Seite. Eine Aufnahme geht nie verloren.
+func makePage(_ photo: CIImage, _ quad: Quad?, certain: Bool) throws -> Page {
+    let flat = quad.map { cleaned(flatten(photo, $0)) } ?? photo
 
     // Quer oder kopfüber liegende Blätter: Vision liest jede Lage und meldet die Leserichtung, die Mehrheit entscheidet.
     var votes = [Float](repeating: 0, count: 4)
@@ -398,7 +400,7 @@ func makePage(_ photo: CIImage, _ quad: Quad, certain: Bool) throws -> Page {
     var page = votes[turns] > 0 ? flat.oriented([.up, .right, .down, .left][turns]) : flat
     page = page.transformed(by: CGAffineTransform(translationX: -page.extent.minX, y: -page.extent.minY))
 
-    let angle = skew(page)
+    let angle = quad == nil ? 0 : skew(page)
     if angle != 0 {
         let frame = page.extent
         page = page.clampedToExtent().transformed(by: CGAffineTransform(translationX: frame.midX, y: frame.midY)
@@ -418,17 +420,18 @@ func makePage(_ photo: CIImage, _ quad: Quad, certain: Bool) throws -> Page {
     let characters = lines.reduce(0) { $0 + $1.text.count }
     let long = max(page.extent.width, page.extent.height), short = min(page.extent.width, page.extent.height)
     return Page(jpeg: jpeg, isA4: abs(long / short - 297.0 / 210) < 0.01,
-                dpi: Int((quad.area / (long * short)).squareRoot() * long / 11.69),
+                dpi: quad.map { Int(($0.area / (long * short)).squareRoot() * long / 11.69) } ?? 0,
                 confidence: characters == 0 ? 0 : lines.reduce(0) { $0 + $1.confidence * Float($1.text.count) } / Float(characters),
-                certain: certain, ocria: ocria, lines: lines.map { ($0.text, $0.box) })
+                certain: certain, whole: quad == nil, ocria: ocria, lines: lines.map { ($0.text, $0.box) })
 }
 
 /// Gemessen: darunter wird 8-Punkt-Schrift lückenhaft gelesen, darüber vollständig.
-let minimumDPI = 180
+let minimumDPI = 120
 
 extension Page {
     /// Was der Nutzer prüfen sollte, bevor das Papier weggelegt wird.
     var warning: String? {
+        if whole { return "Blatt nicht erkannt, ganzes Foto gespeichert" }
         if !certain { return "Blattkante unsicher, dunklere Unterlage verwenden" }
         if !ocria { return "OCRia lief nicht, Text von der Apple-Erkennung" }
         if lines.isEmpty { return "kein Text erkannt" }

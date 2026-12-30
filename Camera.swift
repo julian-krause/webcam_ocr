@@ -157,7 +157,7 @@ extension Camera: AVCaptureVideoDataOutputSampleBufferDelegate {
                 live.hint = "Ruhig halten"
             } else {
                 history = []
-                live.hint = error.localizedDescription
+                live.hint = error.localizedDescription + ": „Aufnehmen“ speichert das ganze Bild"
             }
         }
         DispatchQueue.main.async { self.onLive(live) }

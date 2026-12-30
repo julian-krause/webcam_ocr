@@ -10,38 +10,40 @@ namespace WebcamScanner;
 
 public record Line(string Text, double X, double Y, double Width, double Height, double Confidence); // Lage in Anteilen der Seite
 
-public record Page(byte[] Jpeg, int Width, int Height, bool IsA4, int Dpi, double Confidence, bool Certain, List<Line> Lines)
+public record Page(byte[] Jpeg, int Width, int Height, bool IsA4, int Dpi, double Confidence, bool Certain, bool Whole, List<Line> Lines)
 {
     /// Gemessen: darunter wird 8-Punkt-Schrift lückenhaft gelesen, darüber vollständig.
-    public const int MinimumDpi = 180;
+    public const int MinimumDpi = 120;
 
     /// Was der Nutzer prüfen sollte, bevor das Papier weggelegt wird.
     public string? Warning =>
-        !Certain ? "Blattkante unsicher, dunklere Unterlage verwenden"
+        Whole ? "Blatt nicht erkannt, ganzes Foto gespeichert"
+        : !Certain ? "Blattkante unsicher, dunklere Unterlage verwenden"
         : Lines.Count == 0 ? "kein Text erkannt"
         : Confidence < 0.7 ? "Text schlecht lesbar, bitte prüfen"
         : Dpi < MinimumDpi ? $"nur {Dpi} dpi, kleine Schrift evtl. unlesbar"
         : null;
 
-    public static Page Make(Mat photo, Quad quad, bool certain)
+    /// quad = null: kein Blatt gefunden, dann wird das ganze Foto unverändert zur Seite. Eine Aufnahme geht nie verloren.
+    public static Page Make(Mat photo, Quad? quad, bool certain)
     {
-        var (raw, isA4, dpi) = Document.Flatten(photo, quad);
+        var (raw, isA4, dpi) = quad is null ? (photo.Clone(), false, 0) : Document.Flatten(photo, quad);
         using var _ = raw;
-        using var flat = Document.Clean(raw);
+        using var flat = quad is null ? raw.Clone() : Document.Clean(raw);
         // Quer oder kopfüber liegende Blätter: die Drehung mit dem am besten lesbaren Text gewinnt.
         var turns = new RotateFlags?[] { null, RotateFlags.Rotate90Clockwise, RotateFlags.Rotate180, RotateFlags.Rotate90Counterclockwise };
         var tries = turns.AsParallel().AsOrdered().WithDegreeOfParallelism(4).Select(turn =>
         {
             using var turned = new Mat();
             if (turn is { } t) Cv2.Rotate(flat, turned, t); else flat.CopyTo(turned);
-            var image = Document.Straighten(turned);
+            var image = quad is null ? turned.Clone() : Document.Straighten(turned);
             var lines = Read(image);
             return (Image: image, Lines: lines, Score: lines.Where(l => l.Confidence > 0.5).Sum(l => l.Confidence * l.Text.Length));
         }).ToList();
         var best = tries.MaxBy(t => t.Score);
         Cv2.ImEncode(".jpg", best.Image, out var jpeg, new ImageEncodingParam(ImwriteFlags.JpegQuality, 90));
         var page = new Page(jpeg, best.Image.Width, best.Image.Height, isA4, dpi,
-            best.Lines.Sum(l => l.Confidence * l.Text.Length) / Math.Max(1, best.Lines.Sum(l => l.Text.Length)), certain, best.Lines);
+            best.Lines.Sum(l => l.Confidence * l.Text.Length) / Math.Max(1, best.Lines.Sum(l => l.Text.Length)), certain, quad is null, best.Lines);
         foreach (var t in tries) t.Image.Dispose();
         return page;
     }
