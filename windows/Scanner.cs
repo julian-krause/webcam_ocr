@@ -37,13 +37,24 @@ public sealed class Scanner(string folder)
         }
     }
 
-    public void OnFrame(byte[] bytes)
+    /// image wandelt das Kamerabild erst um, wenn es gebraucht wird: bei 4K kostet das sonst dauernd Rechenzeit.
+    public void OnFrame(Func<byte[]> image)
     {
-        wanted?.Writer.TryWrite(bytes);
-        if (Interlocked.Exchange(ref busy, 1) == 1) return; // Erkennung läuft noch, Bild auslassen
-        Task.Run(() =>
+        var channel = wanted;
+        bool track = Interlocked.Exchange(ref busy, 1) == 0;
+        if (channel is null && !track) return; // Erkennung läuft noch oder pausiert
+        byte[] bytes;
+        try { bytes = image(); }
+        catch { if (track) busy = 0; throw; }
+        channel?.Writer.TryWrite(bytes);
+        if (track) Task.Run(async () =>
         {
-            try { if (Track(bytes) is { } live) ui.Post(_ => Live(live), null); }
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                if (Track(bytes) is { } live) ui.Post(_ => Live(live), null);
+                await Task.Delay((int)clock.ElapsedMilliseconds * 2); // höchstens ein Drittel der Zeit rechnen, der PC bleibt benutzbar
+            }
             finally { busy = 0; }
         });
     }

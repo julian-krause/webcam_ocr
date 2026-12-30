@@ -100,7 +100,7 @@ static class Selftest
         var window = new MainWindow(scanner);
         window.Show();
         byte[] photo = System.IO.File.ReadAllBytes(Path.Combine(data, "1.jpg"));
-        using var camera = new Timer(_ => scanner.OnFrame(photo), null, 0, 100);
+        using var camera = new Timer(_ => scanner.OnFrame(() => photo), null, 0, 100);
 
         async Task Do(Command command)
         {

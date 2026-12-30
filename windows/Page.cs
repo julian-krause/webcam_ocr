@@ -3,6 +3,7 @@ using OpenCvSharp;
 using PdfSharp.Drawing;
 using PdfSharp.Fonts;
 using PdfSharp.Pdf;
+using PdfSharp.UniversalAccessibility;
 using Tesseract;
 
 namespace WebcamScanner;
@@ -74,6 +75,8 @@ public record Page(byte[] Jpeg, int Width, int Height, bool IsA4, int Dpi, doubl
         using var pdf = new PdfDocument();
         pdf.SetPdfA();
         pdf.Info.Title = "Scan";
+        pdf.Language = "de-DE";
+        var structure = UAManager.ForDocument(pdf).StructureBuilder; // PDF/A verlangt, dass jeder Inhalt gekennzeichnet ist
         foreach (var page in pages)
         {
             var sheet = pdf.AddPage();
@@ -90,11 +93,15 @@ public record Page(byte[] Jpeg, int Width, int Height, bool IsA4, int Dpi, doubl
                 var state = canvas.Save();
                 canvas.TranslateTransform(line.X * sheet.Width.Point, (line.Y + line.Height * 0.8) * sheet.Height.Point);
                 canvas.ScaleTransform(line.Width * sheet.Width.Point / width, 1);
+                structure.BeginElement(PdfBlockLevelElementTag.Paragraph);
                 canvas.DrawString(line.Text, font, XBrushes.Black, 0, 0);
+                structure.End();
                 canvas.Restore(state);
             }
             using var image = XImage.FromStream(new MemoryStream(page.Jpeg));
+            structure.BeginElement(PdfIllustrationElementTag.Figure, "Gescannte Seite", new XRect(0, 0, sheet.Width.Point, sheet.Height.Point));
             canvas.DrawImage(image, 0, 0, sheet.Width.Point, sheet.Height.Point);
+            structure.End();
         }
         using var stream = new MemoryStream();
         pdf.Save(stream);

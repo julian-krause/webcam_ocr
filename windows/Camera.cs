@@ -2,10 +2,10 @@ using FlashCap;
 
 namespace WebcamScanner;
 
-/// Liefert Bilder als JPEG- oder BMP-Bytes, auf einem Hintergrund-Thread.
+/// Liefert Bilder als JPEG- oder BMP-Bytes, auf einem Hintergrund-Thread. Abrufbar nur während des Ereignisses.
 public sealed class Camera
 {
-    public event Action<byte[]> Frame = _ => { };
+    public event Action<Func<byte[]>> Frame = _ => { };
     CaptureDevice? device;
 
     public static List<CaptureDeviceDescriptor> Devices => new CaptureDevices().EnumerateDescriptors()
@@ -26,7 +26,7 @@ public sealed class Camera
             await old.DisposeAsync();
         }
         if (descriptor is null || Best(descriptor) is not { } format) return;
-        device = await descriptor.OpenAsync(format, scope => Frame(scope.Buffer.CopyImage()));
+        device = await descriptor.OpenAsync(format, scope => Frame(scope.Buffer.CopyImage));
         await device.StartAsync();
     }
 }
