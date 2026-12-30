@@ -20,7 +20,7 @@ public sealed class Scanner(string folder)
 
     readonly SynchronizationContext ui = SynchronizationContext.Current!;
     Task commands = Task.CompletedTask;   // auslösen, nacheinander
-    Task processing = Task.CompletedTask; // Text lesen und speichern, nacheinander; blockiert das Auslösen nicht
+    Task processing = Task.CompletedTask; // speichern, nacheinander; blockiert das Auslösen nicht
     List<Quad> history = [];
     int misses, busy;
     volatile bool steady;
@@ -82,7 +82,7 @@ public sealed class Scanner(string folder)
             int dpi = (int)(Math.Sqrt(found.Quad.Area / (8.27 * 11.69)) / scale); // angenommen A4
             good = found.Certain && dpi >= Page.MinimumDpi;
             steady = history.Count >= 3;
-            hint = !steady ? "Ruhig halten" : !found.Certain ? "Kante unsicher, dunklere Unterlage verwenden"
+            hint = !steady ? "Ruhig halten" : !found.Certain ? "Kante unsicher: „Aufnehmen“ speichert das ganze Bild"
                 : good ? $"Bereit ({dpi} dpi): „Aufnehmen“ sagen"
                 : found.Quad.LiesAcross(image.Width, image.Height) ? $"Nur {dpi} dpi: Blatt um 90° drehen"
                 : $"Nur {dpi} dpi: näher heran oder bessere Kamera wählen";
@@ -152,24 +152,24 @@ public sealed class Scanner(string folder)
         // Kurz warten, bis das Blatt ruhig liegt, sonst verwackelt das Foto.
         for (int i = 0; i < 40 && !steady && history.Count > 0; i++) await Task.Delay(50);
         var photos = await NextFrames(3);
-        var (photo, quad, certain) = await Task.Run(() =>
+        var (photo, quad) = await Task.Run(() =>
         {
             var sharpest = photos.Select(b => Cv2.ImDecode(b, ImreadModes.Color)).OrderByDescending(Sharpness).ToList();
             foreach (var other in sharpest.Skip(1)) other.Dispose();
             try
             {
                 var found = Document.Locate(sharpest[0]);
-                return (sharpest[0], (Quad?)found.Quad, found.Certain);
+                return (sharpest[0], found.Certain ? found.Quad : null); // unsicher: lieber alles behalten als falsch zuschneiden
             }
-            catch (ScanException) { return (sharpest[0], null, false); } // ganzes Foto speichern
+            catch (ScanException) { return (sharpest[0], (Quad?)null); } // ganzes Foto speichern
         });
         Beep((1200, 70)); // Foto im Kasten, ab hier darf umgeblättert werden
-        Say("Lese Text …");
+        Say("Speichere …");
         Process(async () =>
         {
             using (photo)
             {
-                var page = await Task.Run(() => Page.Make(photo, quad, certain));
+                var page = await Task.Run(() => Page.Make(photo, quad));
                 await Store([.. Pages, page]);
                 Say($"Seite {Pages.Count} gespeichert" + (page.Warning is { } w ? $", aber: {w}" : ""));
                 if (page.Warning is not null) Beep((600, 120), (450, 180));

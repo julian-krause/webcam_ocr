@@ -26,7 +26,7 @@ public static class Document
     const double A4 = 297.0 / 210;
     static bool NearA4(double aspect) => Math.Max(aspect, 1 / aspect) is >= 1.30 and <= 1.54;
 
-    /// Ergebnis in Pixeln des Bildes. Certain = false: Kanten heben sich kaum vom Tisch ab.
+    /// Ergebnis in Pixeln des Bildes. Certain = false: Kanten heben sich kaum vom Tisch ab oder die Form passt nicht zu A4.
     public static (Quad Quad, bool Certain) Locate(Mat photo)
     {
         double scale = Math.Min(1, 1600.0 / Math.Max(photo.Width, photo.Height));
@@ -61,7 +61,7 @@ public static class Document
         Func<Point2d, double>[] distances = [p => p.X, p => p.Y, p => w - p.X, p => h - p.Y];
         if (distances.Any(d => best.Quad.Corners.Any(p => d(p) <= -margin / 2) || best.Quad.Corners.Count(p => d(p) < margin) >= 2))
             throw new ScanException("Blatt ragt aus dem Bild");
-        return (best.Quad.Scaled(photo.Width / w, photo.Height / h), best.Sides == 4);
+        return (best.Quad.Scaled(photo.Width / w, photo.Height / h), best.Sides == 4 && NearA4(TrueAspect(best.Quad, w, h)));
     }
 
     /// Mögliche Blätter: viereckige Umrisse aus Kanten- und Helligkeitsbildern.
@@ -331,8 +331,7 @@ public static class Document
         double aspect = TrueAspect(quad, photo.Width, photo.Height);
         bool isA4 = NearA4(aspect);
         if (isA4) aspect = aspect > 1 ? A4 : 1 / A4;
-        // Mindestens 200 dpi (A4), damit kleine Schrift für die Texterkennung groß genug ist.
-        double longSide = Math.Clamp(Enumerable.Range(0, 4).Max(i => c[i].DistanceTo(c[(i + 1) % 4])), 2339, 4677);
+        double longSide = Enumerable.Range(0, 4).Max(i => c[i].DistanceTo(c[(i + 1) % 4]));
         var size = aspect > 1 ? new Size(longSide, longSide / aspect) : new Size(longSide * aspect, longSide);
         var center = (c[0] + c[1] + c[2] + c[3]) * 0.25;
         // Hauchdünn nach innen, sonst bleibt ein Tischrand.
@@ -343,74 +342,5 @@ public static class Document
         Cv2.WarpPerspective(photo, flat, transform, size, InterpolationFlags.Cubic, BorderTypes.Replicate);
         double dpi = Math.Sqrt(quad.Area / ((double)size.Width * size.Height)) * Math.Max(size.Width, size.Height) / 11.69;
         return (flat, isA4, (int)dpi);
-    }
-
-    /// Schatten und Farbstich entfernen: jeder Bereich wird durch seine Papierhelligkeit geteilt, Farben bleiben.
-    public static Mat Clean(Mat page)
-    {
-        using var paper = new Mat();
-        Cv2.Resize(page, paper, new Size(), 0.125, 0.125, InterpolationFlags.Area);
-        using var kernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(21, 21));
-        Cv2.Dilate(paper, paper, kernel);
-        Cv2.GaussianBlur(paper, paper, new Size(0, 0), 12);
-        Cv2.Max(paper, new Scalar(149, 149, 149), paper); // große dunkle Flächen (Fotos, Balken) sollen dunkel bleiben
-        Cv2.Resize(paper, paper, page.Size(), 0, 0, InterpolationFlags.Linear);
-        using var ratio = new Mat();
-        Cv2.Divide(page, paper, ratio, 1.053 * 255); // Papier ganz weiß
-        using var curve = new Mat(1, 256, MatType.CV_8UC1);
-        for (int i = 0; i < 256; i++) curve.Set(0, i, (byte)Math.Round(255 * Math.Pow(i / 255.0, 1.7))); // blasse Tinte kräftiger
-        Cv2.LUT(ratio, curve, ratio);
-        using var soft = new Mat();
-        Cv2.GaussianBlur(ratio, soft, new Size(0, 0), 2);
-        var sharp = new Mat();
-        Cv2.AddWeighted(ratio, 1.4, soft, -0.4, 0, sharp);
-        return sharp;
-    }
-
-    /// Restschräge des Drucks in Grad: der Winkel, bei dem die Textzeilen am klarsten getrennt sind.
-    static unsafe double Skew(Mat page)
-    {
-        using var gray = new Mat();
-        Cv2.CvtColor(page, gray, ColorConversionCodes.BGR2GRAY);
-        double scale = 900.0 / Math.Max(page.Width, page.Height);
-        Cv2.Resize(gray, gray, new Size(), scale, scale, InterpolationFlags.Area);
-        int w = gray.Width, h = gray.Height;
-        var ink = new List<(double X, double Y, double Weight)>();
-        for (int y = h / 20; y < h * 19 / 20; y++)
-        {
-            byte* row = gray.DataPointer + y * gray.Step();
-            for (int x = w / 20; x < w * 19 / 20; x++)
-                if (row[x] < 200) ink.Add((x - w / 2, y, 200 - row[x]));
-        }
-        if (ink.Count <= 300) return 0;
-        double Sharpness(double degrees)
-        {
-            double slope = Math.Tan(degrees * Math.PI / 180), sum = 0;
-            var rows = new double[h + 200];
-            foreach (var p in ink)
-            {
-                double y = p.Y - p.X * slope + 100;
-                int i = (int)y;
-                if (i < 0 || i + 1 >= rows.Length) continue;
-                rows[i] += p.Weight * (1 - (y - i));
-                rows[i + 1] += p.Weight * (y - i);
-            }
-            for (int i = 1; i < rows.Length; i++) sum += (rows[i] - rows[i - 1]) * (rows[i] - rows[i - 1]);
-            return sum;
-        }
-        double coarse = Enumerable.Range(-16, 33).Select(i => i * 0.25).MaxBy(Sharpness);
-        double fine = Enumerable.Range(-5, 11).Select(i => coarse + i * 0.05).MaxBy(Sharpness);
-        // Nur drehen, wenn klar besser als gerade; sonst (Foto, Skizze) nichts verändern.
-        return Math.Abs(fine) < 4 && Sharpness(fine) > 1.05 * Sharpness(0) ? fine : 0;
-    }
-
-    public static Mat Straighten(Mat page)
-    {
-        double angle = Skew(page);
-        if (angle == 0) return page.Clone();
-        using var rotation = Cv2.GetRotationMatrix2D(new Point2f(page.Width / 2f, page.Height / 2f), angle, 1);
-        var result = new Mat();
-        Cv2.WarpAffine(page, result, rotation, page.Size(), InterpolationFlags.Cubic, BorderTypes.Replicate);
-        return result;
     }
 }

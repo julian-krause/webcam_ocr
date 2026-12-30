@@ -19,7 +19,6 @@
     <PackageReference Include="OpenCvSharp4" Version="4.14.0.20261127" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.14.0.20261127" />
     <PackageReference Include="PDFsharp" Version="6.2.4" />
-    <PackageReference Include="Tesseract" Version="5.2.0" />
     <PackageReference Include="Vosk" Version="0.3.38" />
     <!-- Lädt der GitHub-Workflow, siehe .github/workflows/windows.yml -->
     <Content Include="models/**" CopyToOutputDirectory="PreserveNewest" />

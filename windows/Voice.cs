@@ -17,8 +17,6 @@ public sealed class Voice
         ("aufnehmen", Command.Capture), ("aufnahme", Command.Capture), ("foto", Command.Capture),
         ("neues dokument", Command.NewDocument), ("seite löschen", Command.DeleteLast),
     ];
-    // [unk] fängt alles andere auf, damit normales Reden keinen Befehl auslöst.
-    const string Grammar = """["aufnehmen", "aufnahme", "ein foto", "neues dokument", "letzte seite löschen", "[unk]"]""";
 
     /// Der zuerst gesagte Befehl gewinnt, damit „Aufnehmen … neues Dokument“ nie die Seite verschluckt.
     public static Command? Parse(string text) => Phrases
@@ -30,7 +28,7 @@ public sealed class Voice
     public Voice()
     {
         Vosk.Vosk.SetLogLevel(-1);
-        recognizer = new VoskRecognizer(new Model("models/vosk"), 16000, Grammar);
+        recognizer = new VoskRecognizer(new Model("models/vosk"), 16000); // freier Wortschatz: mit fester Befehlsliste wird normales Reden zu Befehlen verbogen
         recognizer.SetWords(true);
     }
 
@@ -42,7 +40,7 @@ public sealed class Voice
         if (!json.RootElement.TryGetProperty("result", out var words)) return;
         // Unsicher Gehörtes ignorieren: lieber einmal wiederholen als falsch auslösen.
         string text = string.Join(" ", words.EnumerateArray()
-            .Where(w => w.GetProperty("conf").GetDouble() > 0.8).Select(w => w.GetProperty("word").GetString()).Where(w => w != "[unk]"));
+            .Where(w => w.GetProperty("conf").GetDouble() > 0.8).Select(w => w.GetProperty("word").GetString()));
         if (text == "") return;
         Heard("Gehört: " + text);
         if (Parse(text) is { } command) Spoken(command);

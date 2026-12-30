@@ -10,11 +10,6 @@ namespace WebcamScanner;
 /// Webcam-Scanner.exe --selftest <testdata> <ausgabe>: gleiche Testfotos wie Selftest.swift, dazu Sprache, PDF und Oberfläche.
 static class Selftest
 {
-    const string Letter = "Rechtsanwälte Muster & Partner Aktenzeichen: 12 O 345/26 Sehr geehrte Damen und Herren, in der vorbezeichneten Angelegenheit "
-        + "zeigen wir an, dass wir die rechtlichen Interessen der Klägerin vertreten. Eine auf uns lautende Vollmacht ist beigefügt. Wir fordern Sie auf, "
-        + "den offenen Betrag in Höhe von 4.711,50 Euro bis zum 15.01.2027 auf das unten genannte Konto zu überweisen. Nach fruchtlosem Ablauf der Frist "
-        + "werden wir ohne weitere Ankündigung gerichtliche Schritte einleiten. Mit freundlichen Grüßen";
-
     public static async Task<int> Run(string data, string output)
     {
         Directory.CreateDirectory(output);
@@ -34,7 +29,7 @@ static class Selftest
 
     static void Scenes(string data, string output, StringBuilder log, List<string> failures)
     {
-        log.AppendLine("Szene                    Ecken   Wörter   dpi  Sicherheit  Suche ms  Seite ms");
+        log.AppendLine("Szene                    Ecken   dpi   Suche ms  Seite ms");
         var pages = new List<Page>();
         int n = 0;
         foreach (var row in System.IO.File.ReadAllLines(Path.Combine(data, "truth.txt")))
@@ -49,20 +44,15 @@ static class Selftest
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var (quad, certain) = Document.Locate(photo);
                 long search = clock.ElapsedMilliseconds;
-                var page = Page.Make(photo, quad, certain);
+                var page = Page.Make(photo, quad);
                 pages.Add(page);
                 double error = Enumerable.Range(0, 4).Min(r => new Quad(Enumerable.Range(0, 4).Select(i => quad.Corners[(i + r) % 4]).ToArray())
                     .MaxDistance(truth)) / Math.Max(photo.Width, photo.Height) * 100;
-                var read = page.Lines.SelectMany(l => l.Text.Split(' ')).ToHashSet();
-                var words = Letter.Split(' ');
-                double share = words.Count(read.Contains) / (double)words.Length;
-                bool hand = name == "Handschrift kopfüber", invisible = name == "Hell ohne Schatten";
-                log.AppendLine($"{name,-24} {error,5:F2}%  {share,5:P0}  {page.Dpi,4}  {page.Confidence,5:F2}       {search,5}     {clock.ElapsedMilliseconds - search,5}{(certain ? "" : "  unsicher")}");
-                // Zwei gleiche Blätter ohne Kontrast dazwischen sind nicht trennbar, dort zählt nur der Text.
+                bool invisible = name == "Hell ohne Schatten";
+                log.AppendLine($"{name,-24} {error,5:F2}%  {page.Dpi,4}  {search,5}     {clock.ElapsedMilliseconds - search,5}{(certain ? "" : "  unsicher")}");
+                // Zwei gleiche Blätter ohne Kontrast dazwischen sind nicht trennbar, die Lage zählt dort nicht.
                 if (error > (invisible ? 6 : 0.2) && name != "Zweites Blatt darunter") failures.Add(name + ": Ecken");
                 if (certain == invisible) failures.Add(name + ": Sicherheit falsch eingeschätzt");
-                if (share < (hand ? 0.3 : 0.85)) failures.Add(name + ": Text");
-                if (page.Lines.Count == 0 || page.Lines.Min(l => l.Y) > 0.3) failures.Add(name + ": Drehung");
                 if (!page.IsA4) failures.Add(name + ": nicht A4");
             }
             catch (ScanException e) { failures.Add($"{name}: {e.Message}"); }
@@ -73,7 +63,7 @@ static class Selftest
         foreach (var (name, image) in new[] { ("Angeschnittenes Blatt", cut), ("Leerer Tisch", empty) })
             try { Document.Locate(image); failures.Add(name + " nicht abgelehnt"); }
             catch (ScanException e) { log.AppendLine($"{name}: {e.Message}"); }
-        var whole = Page.Make(cut, null, false);
+        var whole = Page.Make(cut, null);
         if (!whole.Whole || whole.Warning is null) failures.Add("Ganzes Foto ohne Blatterkennung");
         pages.Add(whole);
         System.IO.File.WriteAllBytes(Path.Combine(output, "alle.pdf"), Page.Pdf(pages));
@@ -85,10 +75,11 @@ static class Selftest
         var voice = new Voice();
         voice.Spoken += c => heard = c;
         foreach (var (file, expected) in new (string, Command?)[] { ("aufnehmen", Command.Capture), ("foto", Command.Capture),
-                     ("neu", Command.NewDocument), ("loeschen", Command.DeleteLast), ("reden", null) })
+                     ("neu", Command.NewDocument), ("loeschen", Command.DeleteLast), ("reden", null), ("reden2", null) })
         {
             heard = null;
-            foreach (var chunk in System.IO.File.ReadAllBytes(Path.Combine(data, file + ".wav")).Skip(44).Chunk(3200)) voice.Feed(chunk, chunk.Length);
+            // Stille am Ende: erst dann schließt die Erkennung den Satz ab.
+            foreach (var chunk in System.IO.File.ReadAllBytes(Path.Combine(data, file + ".wav")).Skip(44).Concat(new byte[64000]).Chunk(3200)) voice.Feed(chunk, chunk.Length);
             log.AppendLine($"Sprache {file}: {heard?.ToString() ?? "nichts"}");
             if (heard != expected) failures.Add("Sprache: " + file);
         }

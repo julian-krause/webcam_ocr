@@ -15,18 +15,16 @@ jobs:
         with: { dotnet-version: 10.0.x }
       - uses: actions/cache@v4
         id: models
-        with: { path: windows/models, key: models-1 }
+        with: { path: windows/models, key: models-2 }
       - name: Modelle laden (Prüfsummen fest)
         if: steps.models.outputs.cache-hit != 'true'
         shell: bash
         run: |
           mkdir -p windows/models && cd windows/models
           curl -fsSL -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-de-0.15.zip
-          curl -fsSL -o deu.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/deu.traineddata
           curl -fsSL -o u2netp.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx
           sha256sum -c <<'SUMS'
           b7e53c90b1f0a38456f4cd62b366ecd58803cd97cd42b06438e2c131713d5e43  vosk.zip
-          19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d  deu.traineddata
           309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8  u2netp.onnx
           SUMS
           unzip -q vosk.zip && mv vosk-model-small-de-0.15 vosk && rm vosk.zip

@@ -290,7 +290,7 @@ func skew(_ page: CIImage) -> CGFloat {
     return abs(fine.0) < 4 && fine.1 > 1.05 * sharpness(0) ? CGFloat(fine.0) : 0
 }
 
-/// Schatten und Gelbstich entfernen: jeder Bereich wird durch seine Papierhelligkeit geteilt, Farben bleiben.
+/// Nur zum Messen, gespeichert wird das unbearbeitete Bild. Schatten und Gelbstich entfernen: jeder Bereich wird durch seine Papierhelligkeit geteilt, Farben bleiben.
 func cleaned(_ page: CIImage) -> CIImage {
     let k = 0.125
     let small = page.transformed(by: CGAffineTransform(scaleX: k, y: k))
@@ -391,7 +391,7 @@ func recognizeOCRia(_ jpeg: Data) throws -> [Line] {
 
 /// quad = nil: kein Blatt gefunden, dann wird das ganze Foto unverändert zur Seite. Eine Aufnahme geht nie verloren.
 func makePage(_ photo: CIImage, _ quad: Quad?, certain: Bool) throws -> Page {
-    let flat = quad.map { cleaned(flatten(photo, $0)) } ?? photo
+    let flat = quad.map { flatten(photo, $0) } ?? photo
 
     // Quer oder kopfüber liegende Blätter: Vision liest jede Lage und meldet die Leserichtung, die Mehrheit entscheidet.
     var votes = [Float](repeating: 0, count: 4)
@@ -400,7 +400,7 @@ func makePage(_ photo: CIImage, _ quad: Quad?, certain: Bool) throws -> Page {
     var page = votes[turns] > 0 ? flat.oriented([.up, .right, .down, .left][turns]) : flat
     page = page.transformed(by: CGAffineTransform(translationX: -page.extent.minX, y: -page.extent.minY))
 
-    let angle = quad == nil ? 0 : skew(page)
+    let angle = quad == nil ? 0 : skew(cleaned(page))
     if angle != 0 {
         let frame = page.extent
         page = page.clampedToExtent().transformed(by: CGAffineTransform(translationX: frame.midX, y: frame.midY)

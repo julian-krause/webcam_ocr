@@ -99,7 +99,7 @@ final class Scanner: ObservableObject {
             NSSound(named: "Tink")?.play() // Foto im Kasten, ab hier darf umgeblättert werden
             status = "Lese Text …"
             process {
-                let page = try await Task.detached { try makePage(photo, sheet?.quad, certain: sheet?.certain ?? false) }.value
+                let page = try await Task.detached { try makePage(photo, sheet?.certain == true ? sheet?.quad : nil, certain: true) }.value
                 try await self.store(self.document.pages + [page])
                 self.status = "Seite \(self.document.pages.count) gespeichert" + (page.warning.map { ", aber: \($0)" } ?? "")
                 if page.warning != nil { NSSound(named: "Funk")?.play() }
