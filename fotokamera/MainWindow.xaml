@@ -1,0 +1,20 @@
+<Window x:Class="Fotokamera.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Fotokamera" Width="1000" Height="760"
+        MinWidth="640" MinHeight="480" FontSize="14" PreviewKeyDown="OnKey" Loaded="OnLoaded">
+    <DockPanel Margin="14">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+            <Button DockPanel.Dock="Right" Content="Ordner öffnen" Padding="12,5" Margin="12,0,0,0" Click="OnOpenFolder" />
+            <Label Content="_Kamera" Target="{Binding ElementName=Cameras}" Padding="0,5,8,5" />
+            <ComboBox x:Name="Cameras" DisplayMemberPath="Name" VerticalContentAlignment="Center" SelectionChanged="OnCamera" />
+        </DockPanel>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <Button DockPanel.Dock="Right" Content="Aufnehmen (Leertaste)" Padding="16,9" FontWeight="SemiBold" Click="OnShoot" />
+            <StackPanel>
+                <TextBlock x:Name="Status" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" Text="Kamera startet …" />
+                <TextBlock x:Name="Heard" Foreground="#595959" TextTrimming="CharacterEllipsis" Text="Sprache startet …" />
+                <TextBlock x:Name="Source" Foreground="#595959" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </DockPanel>
+        <Border Background="Black"><Image x:Name="Video" /></Border>
+    </DockPanel>
+</Window>
