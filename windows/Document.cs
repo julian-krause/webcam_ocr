@@ -331,7 +331,8 @@ public static class Document
         double aspect = TrueAspect(quad, photo.Width, photo.Height);
         bool isA4 = NearA4(aspect);
         if (isA4) aspect = aspect > 1 ? A4 : 1 / A4;
-        double longSide = Enumerable.Range(0, 4).Max(i => c[i].DistanceTo(c[(i + 1) % 4]));
+        // Mindestens 300 dpi (A4): beim Geraderücken bleibt so jedes Detail des Fotos erhalten.
+        double longSide = Math.Max(3508, Enumerable.Range(0, 4).Max(i => c[i].DistanceTo(c[(i + 1) % 4])));
         var size = aspect > 1 ? new Size(longSide, longSide / aspect) : new Size(longSide * aspect, longSide);
         var center = (c[0] + c[1] + c[2] + c[3]) * 0.25;
         // Hauchdünn nach innen, sonst bleibt ein Tischrand.
@@ -339,7 +340,7 @@ public static class Document
         Point2f[] to = [new(0, 0), new(size.Width, 0), new(size.Width, size.Height), new(0, size.Height)];
         using var transform = Cv2.GetPerspectiveTransform(from, to);
         var flat = new Mat();
-        Cv2.WarpPerspective(photo, flat, transform, size, InterpolationFlags.Cubic, BorderTypes.Replicate);
+        Cv2.WarpPerspective(photo, flat, transform, size, InterpolationFlags.Lanczos4, BorderTypes.Replicate);
         double dpi = Math.Sqrt(quad.Area / ((double)size.Width * size.Height)) * Math.Max(size.Width, size.Height) / 11.69;
         return (flat, isA4, (int)dpi);
     }

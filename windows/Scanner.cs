@@ -4,8 +4,11 @@ using OpenCvSharp;
 
 namespace WebcamScanner;
 
-/// Was die Vorschau gerade zeigt. Ecken in Anteilen des Bildes (0...1).
-public record LiveSheet(byte[] Pixels, int Width, int Height, Quad? Quad, bool Good, bool Steady, string Hint);
+/// Verkleinertes Livebild (BGR, nur während des Ereignisses gültig) und die echte Größe des Kamerabilds.
+public record LivePicture(byte[] Pixels, int Width, int Height, int FullWidth, int FullHeight);
+
+/// Was die Blattsuche gerade findet. Ecken in Anteilen des Bildes (0...1).
+public record LiveSheet(Quad? Quad, bool Good, bool Steady, string Hint);
 
 /// Ablauf: Live-Erkennung, Aufnahme, Dokument. Alles außer OnFrame läuft auf dem Oberflächen-Thread.
 /// Ein Dokument = eine PDF-Datei. Sie wird nach jeder Seite neu geschrieben, ein Absturz kostet also nichts.
@@ -13,6 +16,7 @@ public sealed class Scanner(string folder)
 {
     public event Action Changed = () => { };
     public event Action<LiveSheet> Live = _ => { };
+    public event Action<LivePicture> Picture = _ => { };
     public string Folder => folder;
     public string Status { get; private set; } = "Bereit";
     public IReadOnlyList<Page> Pages { get; private set; } = [];
@@ -22,7 +26,9 @@ public sealed class Scanner(string folder)
     Task commands = Task.CompletedTask;   // auslösen, nacheinander
     Task processing = Task.CompletedTask; // speichern, nacheinander; blockiert das Auslösen nicht
     List<Quad> history = [];
-    int misses, busy;
+    int misses, busy, showing;
+    bool large;
+    byte[] pixels = [];
     volatile bool steady;
     volatile Channel<byte[]>? wanted;
 
@@ -41,31 +47,58 @@ public sealed class Scanner(string folder)
     public void OnFrame(Func<byte[]> image)
     {
         var channel = wanted;
-        bool track = Interlocked.Exchange(ref busy, 1) == 0;
-        if (channel is null && !track) return; // Erkennung läuft noch oder pausiert
+        bool show = Interlocked.Exchange(ref showing, 1) == 0;
+        if (channel is null && !show) return; // voriges Bild wird noch angezeigt
         byte[] bytes;
         try { bytes = image(); }
-        catch { if (track) busy = 0; throw; }
+        catch { if (show) showing = 0; throw; }
         channel?.Writer.TryWrite(bytes);
-        if (track) Task.Run(async () =>
-        {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                if (Track(bytes) is { } live) ui.Post(_ => Live(live), null);
-                await Task.Delay((int)clock.ElapsedMilliseconds * 2); // höchstens ein Drittel der Zeit rechnen, der PC bleibt benutzbar
-            }
-            finally { busy = 0; }
-        });
+        if (show) Task.Run(() => Show(bytes));
     }
 
-    LiveSheet? Track(byte[] bytes)
+    /// Livebild mit bis zu 15 Bildern/s. Die Blattsuche läuft daneben und bremst es nicht.
+    async Task Show(byte[] bytes)
     {
-        using var full = Cv2.ImDecode(bytes, ImreadModes.Color);
-        if (full.Empty()) return null;
-        using var image = new Mat();
-        double scale = Math.Min(1, 1600.0 / Math.Max(full.Width, full.Height));
-        Cv2.Resize(full, image, new Size(), scale, scale, InterpolationFlags.Area);
+        try
+        {
+            var pause = Task.Delay(65);
+            // 4K gleich in halber Größe dekodieren, das ist viel schneller und reicht für Anzeige und Suche.
+            using var decoded = Cv2.ImDecode(bytes, large ? ImreadModes.ReducedColor2 : ImreadModes.Color);
+            if (decoded.Empty()) return;
+            var full = large ? new Size(decoded.Width * 2, decoded.Height * 2) : decoded.Size();
+            large = full.Width >= 2560;
+            double scale = Math.Min(1, 1600.0 / Math.Max(decoded.Width, decoded.Height));
+            var image = new Mat();
+            Cv2.Resize(decoded, image, new Size(), scale, scale, InterpolationFlags.Area);
+            int width = image.Width, height = image.Height;
+            if (pixels.Length != width * height * 3) pixels = new byte[width * height * 3];
+            System.Runtime.InteropServices.Marshal.Copy(image.Data, pixels, 0, pixels.Length);
+            if (Interlocked.Exchange(ref busy, 1) == 0) _ = Task.Run(() => Search(image, (double)width / full.Width));
+            else image.Dispose();
+            var drawn = new TaskCompletionSource();
+            ui.Post(_ => { try { Picture(new LivePicture(pixels, width, height, full.Width, full.Height)); } finally { drawn.SetResult(); } }, null);
+            await Task.WhenAll(drawn.Task, pause);
+        }
+        finally { showing = 0; }
+    }
+
+    async Task Search(Mat image, double scale)
+    {
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            using (image)
+            {
+                var live = Track(image, scale);
+                ui.Post(_ => Live(live), null);
+            }
+            await Task.Delay((int)clock.ElapsedMilliseconds * 2); // höchstens ein Drittel der Zeit rechnen, der PC bleibt benutzbar
+        }
+        finally { busy = 0; }
+    }
+
+    LiveSheet Track(Mat image, double scale)
+    {
         Quad? shown = null;
         bool good = false; // Kanten sicher und genug Auflösung
         string hint;
@@ -95,9 +128,7 @@ public sealed class Scanner(string folder)
             if (++misses < 3 && history.Count > 0) (shown, hint) = (history[^1], "Ruhig halten");
             else (history, hint) = ([], e.Message + ": „Aufnehmen“ speichert das ganze Bild");
         }
-        var pixels = new byte[image.Width * image.Height * 3];
-        System.Runtime.InteropServices.Marshal.Copy(image.Data, pixels, 0, pixels.Length);
-        return new LiveSheet(pixels, image.Width, image.Height, shown, good, steady, hint);
+        return new LiveSheet(shown, good, steady, hint);
     }
 
     public void Run(Command command)
@@ -171,7 +202,7 @@ public sealed class Scanner(string folder)
             {
                 var page = await Task.Run(() => Page.Make(photo, quad));
                 await Store([.. Pages, page]);
-                Say($"Seite {Pages.Count} gespeichert" + (page.Warning is { } w ? $", aber: {w}" : ""));
+                Say($"Seite {Pages.Count} gespeichert (Foto {photo.Width} × {photo.Height}" + (page.Whole ? ")" : $", {page.Dpi} dpi)") + (page.Warning is { } w ? $", aber: {w}" : ""));
                 if (page.Warning is not null) Beep((600, 120), (450, 180));
             }
         });

@@ -5,10 +5,10 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using FlashCap;
 using PixelFormats = System.Windows.Media.PixelFormats;
 
 namespace WebcamScanner;
@@ -19,6 +19,8 @@ public partial class MainWindow : Window
     readonly Camera camera = new();
     IReadOnlyList<Page> shown = [];
     bool canClose;
+    int frames;
+    string size = "noch keins";
 
     public MainWindow(Scanner scanner)
     {
@@ -27,6 +29,7 @@ public partial class MainWindow : Window
         OpenFolder.ToolTip = scanner.Folder;
         scanner.Changed += Refresh;
         scanner.Live += ShowLive;
+        scanner.Picture += ShowPicture;
         Refresh();
     }
 
@@ -34,9 +37,18 @@ public partial class MainWindow : Window
     {
         camera.Frame += scanner.OnFrame;
         RefreshCameras();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; // Kamera ein- oder ausgesteckt
-        timer.Tick += (_, _) => RefreshCameras();
-        timer.Start();
+        // Kamera ein- oder ausgesteckt: Windows meldet WM_DEVICECHANGE. Ständiges Abfragen würde Bild und Oberfläche bremsen.
+        var plugged = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        plugged.Tick += (_, _) => { plugged.Stop(); RefreshCameras(); };
+        ((HwndSource)PresentationSource.FromVisual(this)!).AddHook((IntPtr _, int message, IntPtr _, IntPtr _, ref bool _) =>
+        {
+            if (message == 0x0219) { plugged.Stop(); plugged.Start(); }
+            return IntPtr.Zero;
+        });
+        camera.Frame += _ => Interlocked.Increment(ref frames);
+        var counter = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        counter.Tick += (_, _) => Source.Text = $"Kamerabild {size}, {Interlocked.Exchange(ref frames, 0)} Bilder/s ({camera.Format})";
+        counter.Start();
         try
         {
             var voice = await Task.Run(() => new Voice());
@@ -51,27 +63,33 @@ public partial class MainWindow : Window
     {
         if (Cameras.IsDropDownOpen) return;
         var devices = Camera.Devices;
-        if (devices.Select(d => d.Identity).SequenceEqual(Cameras.Items.Cast<CaptureDeviceDescriptor>().Select(d => d.Identity)))
+        if (devices.Select(d => d.Name).SequenceEqual(Cameras.Items.Cast<CameraChoice>().Select(d => d.Name)))
         {
             if (devices.Count == 0) Hint.Text = "Keine Kamera gefunden";
             return;
         }
-        var current = (Cameras.SelectedItem as CaptureDeviceDescriptor)?.Identity;
+        var current = (Cameras.SelectedItem as CameraChoice)?.Name;
         Cameras.ItemsSource = devices;
-        Cameras.SelectedItem = devices.FirstOrDefault(d => d.Identity.Equals(current)) ?? devices.FirstOrDefault();
+        Cameras.SelectedItem = devices.FirstOrDefault(d => d.Name == current) ?? devices.FirstOrDefault();
     }
 
     async void OnCamera(object sender, SelectionChangedEventArgs e)
     {
-        try { await camera.Use(Cameras.SelectedItem as CaptureDeviceDescriptor); }
+        try { await camera.Use(Cameras.SelectedItem as CameraChoice); }
         catch (Exception error) { Hint.Text = "Kamera nicht verfügbar, nutzt sie ein anderes Programm? " + error.Message; }
+    }
+
+    void ShowPicture(LivePicture picture)
+    {
+        Video.Source = BitmapSource.Create(picture.Width, picture.Height, 96, 96, PixelFormats.Bgr24, null, picture.Pixels, picture.Width * 3);
+        size = $"{picture.FullWidth} × {picture.FullHeight}";
     }
 
     void ShowLive(LiveSheet live)
     {
-        Video.Source = BitmapSource.Create(live.Width, live.Height, 96, 96, PixelFormats.Bgr24, null, live.Pixels, live.Width * 3);
+        if (Video.Source is not { } video) return;
         var color = !live.Steady ? Colors.Gold : live.Good ? Colors.LimeGreen : Colors.DarkOrange;
-        Outline.Points = new PointCollection(live.Quad?.Scaled(live.Width, live.Height).Corners.Select(p => new Point(p.X, p.Y)) ?? []);
+        Outline.Points = new PointCollection(live.Quad?.Scaled(video.Width, video.Height).Corners.Select(p => new Point(p.X, p.Y)) ?? []);
         Outline.Stroke = new SolidColorBrush(color);
         Outline.Fill = new SolidColorBrush(color) { Opacity = 0.15 };
         Hint.Text = live.Hint;
