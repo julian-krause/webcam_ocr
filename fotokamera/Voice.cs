@@ -16,27 +16,28 @@ public sealed class Voice
     {
         Vosk.Vosk.SetLogLevel(-1);
         recognizer = new VoskRecognizer(new Model("models/vosk"), 16000); // relativer Pfad: Vosk scheitert an Umlauten im Ordnernamen
-        recognizer.SetWords(true);
     }
 
-    /// 16 kHz, 16 Bit, mono.
+    int fired; // schon ausgelöst im laufenden Satz
+
+    /// 16 kHz, 16 Bit, mono. Löst aus, sobald das Wort erkannt ist, statt die Pause nach dem Satz abzuwarten (spart über eine Sekunde).
+    /// shortcut: Zwischenergebnisse haben keine Sicherheit, lieber ein Foto zu viel; bei zu vielen Fehlauslösungen auf das Endergebnis warten.
     public void Feed(byte[] samples, int count)
     {
-        if (!recognizer.AcceptWaveform(samples, count)) return;
-        using var json = JsonDocument.Parse(recognizer.Result());
-        if (!json.RootElement.TryGetProperty("result", out var words)) return;
-        // Unsicher Gehörtes ignorieren: lieber einmal wiederholen als falsch auslösen.
-        var sure = words.EnumerateArray().Where(w => w.GetProperty("conf").GetDouble() > 0.8).Select(w => w.GetProperty("word").GetString()!).ToList();
-        if (sure.Count == 0) return;
-        Heard("Gehört: " + string.Join(" ", sure));
-        if (sure.Any(w => w is "aufnehmen" or "aufnahme" or "foto")) Shoot();
+        bool end = recognizer.AcceptWaveform(samples, count);
+        using var json = JsonDocument.Parse(end ? recognizer.Result() : recognizer.PartialResult());
+        string text = json.RootElement.TryGetProperty(end ? "text" : "partial", out var t) ? t.GetString() ?? "" : "";
+        for (int n = text.Split(' ').Count(w => w is "aufnehmen" or "aufnahme" or "foto"); fired < n; fired++) Shoot();
+        if (!end) return;
+        fired = 0;
+        if (text != "") Heard("Gehört: " + text);
     }
 
     public void Start()
     {
         try
         {
-            var microphone = new WaveIn { WaveFormat = new WaveFormat(16000, 16, 1), BufferMilliseconds = 100 };
+            var microphone = new WaveIn { WaveFormat = new WaveFormat(16000, 16, 1), BufferMilliseconds = 50 };
             microphone.DataAvailable += (_, e) => Feed(e.Buffer, e.BytesRecorded);
             microphone.RecordingStopped += (_, _) => { microphone.Dispose(); Retry(); }; // Mikrofon abgezogen oder gewechselt
             microphone.StartRecording();
